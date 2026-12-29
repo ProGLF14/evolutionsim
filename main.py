@@ -1,17 +1,20 @@
 """Explore the rocky world in 3D."""
 
 from math import atan, atan2, cos, degrees, hypot, pi, radians, sin, sqrt
-from time import monotonic
 
 import moderngl
+import numpy as np
 import pyglet
 from pyglet.math import Mat4, Vec3
 from pyglet.window import key, mouse
 
 from cells import FEEDER
+from creatures import CreatureRenderer
+from evolution import SHORE_LENGTH_M
 from flight import Flight, LOCAL_RANGE_KM
 from microscope import Microscope, MicroscopeRenderer, distance_label
 from render import Globe
+from timeline import HEIGHT, Timeline
 from vents import AMBIENT_C
 from world import EARTH_GRAVITY, World
 
@@ -25,6 +28,13 @@ class Viewer(pyglet.window.Window):
         self.gl = moderngl.create_context()
         self.globe = Globe(self.gl, world)
         self.micro_renderer = MicroscopeRenderer(self.gl)
+        self.creature_renderer = CreatureRenderer(self.gl, world)
+        self.timeline = Timeline()
+        self.watched = None
+        self.following = False
+        self.shore = None
+        self.orbit_angle = 0.0
+        self.camera_zoom = 1.0
         self.scope = None
         self.vent_target = None
         self.scale_line = pyglet.shapes.Rectangle(0, 0, 1, 3, color=(240, 245, 250))
@@ -48,25 +58,37 @@ class Viewer(pyglet.window.Window):
             font_size=11, color=(160, 177, 193, 255), anchor_x="center",
         )
         self.header = pyglet.shapes.Rectangle(0, 0, 0, 40, color=(11, 15, 22, 210))
-        self.footer = pyglet.shapes.Rectangle(0, 0, 0, 65, color=(11, 15, 22, 210))
+        self.footer = pyglet.shapes.Rectangle(0, 0, 0, 65 + HEIGHT, color=(11, 15, 22, 210))
         self.pointer = None
         self.flight = None
         self.pressed = set()
         self.hint = ""
-        self.started = monotonic()
-        self.last_water_step = self.started
         self.reset_view()
         pyglet.clock.schedule(self.update_water)
         self.set_visible(True)
 
     def update_water(self, dt):
+        if self.timeline.paused:
+            return
+        speed = self.timeline.speed
+        if speed > 1 and self.watched is None:
+            group, _ = self.world.vent_field.nearest(self.camera()[-1][0])
+            if group:
+                self.watched = self.world.colony_at(group[0])
         last_tick = self.world.water_cycle.time
-        self.world.advance(dt)
+        last_epoch = self.world.terrain.epoch
+        self.world.advance(dt * speed, accelerated=speed >= 50)
+        if last_epoch != self.world.terrain.epoch:
+            self.globe.update_terrain()
+            if self.flight:
+                self.flight.update_ground()
+            if self.shore is not None and self.world.terrain.elevation_at(*self.shore) < self.world.sea_level_km:
+                self.shore = None
         if last_tick != self.world.water_cycle.time:
             self.globe.update_water()
-            self.last_water_step = monotonic()
 
     def reset_view(self):
+        self.following = False
         if self.scope:
             self.end_scope()
         self.vent_target = None
@@ -92,6 +114,7 @@ class Viewer(pyglet.window.Window):
         pyglet.clock.schedule(self.update_flight)
 
     def visit_vent(self):
+        self.following = False
         if self.scope:
             self.end_scope()
         if self.flight:
@@ -104,6 +127,7 @@ class Viewer(pyglet.window.Window):
             groups = self.world.vent_field.groups
             group = groups[(groups.index(group) + 1) % len(groups)]
         self.vent_target = group[0]
+        self.watched = self.world.colony_at(self.vent_target)
         x, y, z = self.vent_target.direction
         self.longitude = atan2(x, z)
         self.latitude = atan2(y, hypot(x, z))
@@ -113,6 +137,7 @@ class Viewer(pyglet.window.Window):
         self.hint = ""
 
     def start_scope(self, width_m, target=None):
+        self.following = False
         if self.flight:
             target = self.pick(self.width / 2, self.height / 2)
             if target is None:
@@ -125,6 +150,8 @@ class Viewer(pyglet.window.Window):
             if target is None:
                 target = self.camera()[-1][0]
         self.scope = Microscope(self.world, target, width_m)
+        if self.scope.colony:
+            self.watched = self.scope.colony
         if self.vent_target:
             self.scope.height_m = self.vent_target.height_m
             self.vent_target = None
@@ -133,6 +160,7 @@ class Viewer(pyglet.window.Window):
         self.hint = ""
 
     def end_scope(self):
+        self.following = False
         if self.scope.free:
             self.toggle_micro_flight()
         target = self.scope.direction
@@ -193,7 +221,7 @@ class Viewer(pyglet.window.Window):
         scope = self.scope
         self.globe.grain.use(location=0)
         fluid = self.world.vent_field.sample(scope.direction, scope.height_m)
-        elapsed = monotonic() - self.started
+        elapsed = self.world.time
         self.micro_renderer.draw(scope, self.height / self.width, elapsed, fluid)
         self.draw_map(elapsed)
         self.header.y = self.height - self.header.height
@@ -246,12 +274,12 @@ class Viewer(pyglet.window.Window):
         if rain > 0.05 and not fluid:
             status += f"    ·    Rain  {rain:.1f} mm/h"
         self.readout.text = status
-        self.readout.position = (self.width // 2, 41, 0)
+        self.readout.position = (self.width // 2, 41 + HEIGHT, 0)
         if scope.free:
             self.controls.text = "Mouse look   ·   WASD move   ·   Q/E down/up   ·   Shift faster   ·   F exit flight"
         else:
             self.controls.text = "Scroll zoom   ·   Drag pan   ·   Q/E focus   ·   F free camera   ·   M or Esc exit"
-        self.controls.position = (self.width // 2, 15, 0)
+        self.controls.position = (self.width // 2, 15 + HEIGHT, 0)
         for label in (self.title, self.readout, self.controls):
             label.draw()
 
@@ -295,9 +323,99 @@ class Viewer(pyglet.window.Window):
 
     def on_draw(self):
         self.gl.viewport = (0, 0, *self.get_framebuffer_size())
-        if self.scope:
+        lineage = self.watched.ecosystem.largest if self.watched else None
+        if self.following and lineage:
+            self.scope = None
+            self.draw_creature(lineage)
+        elif self.scope:
             self.draw_scope()
+        else:
+            self.draw_world()
+        self.timeline.draw(self.width, self.world.time, lineage)
+
+    def follow_creature(self):
+        if self.scope:
+            self.end_scope()
+        if self.flight:
+            self.end_flight()
+        if self.watched is None:
+            self.visit_vent()
+        if self.watched is None:
             return
+        self.shore = None
+        self.camera_zoom = 1
+        self.orbit_angle = 0
+        if self.watched.ecosystem.largest is None:
+            self.vent_target = self.watched.vent
+            self.start_scope(0.001)
+        else:
+            self.vent_target = None
+        self.following = True
+
+    def find_shore(self):
+        terrain = self.world.terrain
+        # Select a low, dry patch near the ancestral vent.
+        level = self.world.sea_level_km
+        candidates = terrain.directions[(terrain.heights > level + 0.015) & (terrain.heights < level + 0.15)]
+        if not len(candidates):
+            candidates = terrain.directions[terrain.heights > level]
+        if not len(candidates):
+            return None
+        return Vec3(*map(float, candidates[np.argmax(candidates @ self.watched.vent.direction)]))
+
+    def draw_creature(self, lineage):
+        land = lineage.length_m >= SHORE_LENGTH_M
+        if land and self.shore is None:
+            self.shore = self.find_shore()
+        if land and self.shore is None:
+            self.hint = "No dry land remains"
+            self.following = False
+            self.draw_world()
+            return
+        outward = self.shore if land else Vec3(*self.watched.vent.direction)
+        self.latitude = atan2(outward.y, hypot(outward.x, outward.z))
+        self.longitude = atan2(outward.x, outward.z)
+        east = Vec3(cos(self.longitude), 0, -sin(self.longitude))
+        north = outward.cross(east)
+        frame = (outward, east, north)
+        light = (outward - east * 0.65 - north * 0.85).normalize()
+        size = float(lineage.length_m) / 1000
+        distance = size * 2.3 * self.camera_zoom
+        right = east * cos(self.orbit_angle) + north * sin(self.orbit_angle)
+        backward = (outward * 0.22 - outward.cross(right)).normalize()
+        up = backward.cross(right)
+        origin = outward * (0 if land else self.watched.vent.height_m / 1000 + 0.001)
+        target = origin + outward * (0.23 * size)
+        eye = target + backward * distance
+        view = Mat4.look_at(eye, target, up)
+        fov = 2 * degrees(atan(self.height * self.pixel_scale / 2))
+        projection = Mat4.perspective_projection(self.width / self.height,
+                                                  distance * 0.01, distance * 80, fov)
+        self.gl.clear(0.012, 0.21, 0.30)
+        if land:
+            self.globe.draw_sky(outward, -backward, right * (self.width * self.pixel_scale / 2),
+                                up * (self.height * self.pixel_scale / 2), light)
+        self.gl.enable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
+        self.globe.draw(projection @ view, eye, light, frame, distance,
+                        1 if land else -1, self.world.time, False, creature=True)
+        self.creature_renderer.draw(lineage, projection @ view, frame, light, self.world.time, origin)
+        self.gl.disable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
+        self.header.y = self.height - self.header.height
+        self.header.width = self.footer.width = self.width
+        self.header.draw()
+        self.footer.draw()
+        self.title.text = f"{lineage.stage}    {distance_label(lineage.length_m)}"
+        self.title.position = (20, self.height - 27, 0)
+        self.stats.position = (self.width - self.stats.content_width - 20, self.height - 25, 0)
+        kind = "Feeder" if lineage.kind == FEEDER else "Hunter"
+        self.readout.text = f"{kind} lineage    ·    Generation {lineage.generation}    ·    Population {lineage.population}"
+        self.readout.position = (self.width // 2, 41 + HEIGHT, 0)
+        self.controls.text = "Drag to orbit   ·   Scroll to zoom   ·   V visit vents   ·   Esc return"
+        self.controls.position = (self.width // 2, 15 + HEIGHT, 0)
+        for label in (self.title, self.stats, self.readout, self.controls):
+            label.draw()
+
+    def draw_world(self):
         if self.flight:
             frame = self.flight.frame
             forward, right, up = self.flight.view()
@@ -338,12 +456,12 @@ class Viewer(pyglet.window.Window):
         view = Mat4.look_at(eye, eye - backward, up)
         fov = 2 * degrees(atan(self.height * self.pixel_scale / 2))
         projection = Mat4.perspective_projection(self.width / self.height, near, far, fov)
-        elapsed = monotonic() - self.started
+        elapsed = self.world.time
         self.globe.draw(projection @ view, eye, light, frame, clearance,
                         eye_height, elapsed, looking_up, self.flight)
         if eye_height >= 0:
             units = 1 if local else self.world.radius_km
-            weather_time = self.world.water_cycle.time + min(1.0, monotonic() - self.last_water_step)
+            weather_time = self.world.time
             self.globe.weather.draw(eye_km, -backward, screen_right, screen_up, light,
                                     (near * units, far * units), weather_time)
         self.gl.disable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
@@ -375,8 +493,8 @@ class Viewer(pyglet.window.Window):
             self.controls.text = controls
         self.title.position = (20, self.height - 27, 0)
         self.stats.position = (self.width - self.stats.content_width - 20, self.height - 25, 0)
-        self.readout.position = (self.width // 2, 41, 0)
-        self.controls.position = (self.width // 2, 15, 0)
+        self.readout.position = (self.width // 2, 41 + HEIGHT, 0)
+        self.controls.position = (self.width // 2, 15 + HEIGHT, 0)
         if self.vent_target:
             vent = self.vent_target
             group, _ = self.world.vent_field.nearest(vent.direction)
@@ -459,6 +577,13 @@ class Viewer(pyglet.window.Window):
         self.zoom_target = None
 
     def on_mouse_press(self, x, y, button, modifiers):
+        if button == mouse.LEFT and y < HEIGHT and x >= self.timeline.stage.x - self.timeline.stage.content_width:
+            self.follow_creature()
+            return
+        if button == mouse.LEFT and self.timeline.click(x, y):
+            return
+        if self.following:
+            return
         if button == mouse.RIGHT and not self.flight and not self.scope:
             self.look_up = True
 
@@ -467,6 +592,10 @@ class Viewer(pyglet.window.Window):
             self.look_up = False
 
     def on_mouse_drag(self, x, y, dx, dy, buttons, modifiers):
+        if self.following and not self.scope:
+            if buttons & mouse.LEFT:
+                self.orbit_angle -= dx * 0.008
+            return
         if self.scope:
             if self.scope.free:
                 self.scope.turn(dx, dy)
@@ -485,6 +614,9 @@ class Viewer(pyglet.window.Window):
             self.latitude = max(-pi / 2, min(pi / 2, self.latitude - dy * speed))
 
     def on_mouse_scroll(self, x, y, scroll_x, scroll_y):
+        if self.following and not self.scope:
+            self.camera_zoom = max(0.55, min(3, self.camera_zoom * 0.85**scroll_y))
+            return
         if self.scope:
             if self.scope.zoom(scroll_y):
                 self.end_scope()
@@ -518,12 +650,22 @@ class Viewer(pyglet.window.Window):
         self.clearance = new_clearance
 
     def on_key_press(self, symbol, modifiers):
+        if self.timeline.key_press(symbol):
+            return
         if symbol == key.R:
             self.reset_view()
         elif symbol == key.V:
             self.visit_vent()
+        elif symbol == key.C:
+            self.follow_creature()
+        elif self.following and not self.scope:
+            if symbol == key.ESCAPE:
+                self.following = False
+                self.clearance = 0.06
+                self.vent_target = None
         elif self.scope:
             if symbol == key.F or (symbol == key.ESCAPE and self.scope.free):
+                self.following = False
                 self.toggle_micro_flight()
             elif symbol in (key.M, key.ESCAPE):
                 self.end_scope()

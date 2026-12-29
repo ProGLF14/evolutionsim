@@ -45,21 +45,24 @@ def rainfall(grain, directions, radius, time):
 
 
 class WaterCycle:
-    """One real second advances a quarter hour of the surface water model."""
+    """One simulation second advances a quarter hour of surface water flow."""
 
     def __init__(self, terrain, radius_km):
         self.terrain = terrain
         self.radius_km = radius_km
         self.directions = terrain.directions[::4, ::4]
-        self.land = terrain.heights[::4, ::4] > 0
-        self.water_mm = np.zeros(self.land.shape)
+        self.water_mm = np.zeros(self.directions.shape[:2])
         self.rain_mm_h = rainfall(terrain.grain, self.directions, radius_km, 0)
         self.time = 0
         self.elapsed = 0.0
         self.sea_level_mm = 0.0
+        self.erosion = 0.0
+        self.update_routes()
 
+    def update_routes(self):
         # Precompute the steepest downhill route. Leave depressions without an outlet.
-        height = terrain.heights[::4, ::4]
+        height = self.terrain.heights[::4, ::4]
+        self.land = height > self.sea_level_mm / 1_000_000
         self.area = np.hypot(self.directions[..., 0], self.directions[..., 2])
         # Polar rows represent half-width latitude bands, not zero-area points.
         self.area[[0, -1]] = np.pi / (8 * (height.shape[0] - 1))
@@ -78,21 +81,28 @@ class WaterCycle:
             self.destination[better] = np.roll(ids, offset, axis=axis)[better]
         self.drainage = np.clip(steepest * 2, 0, 1) * 0.45
 
-    def advance(self, seconds):
+    def advance(self, seconds, accelerated=False):
         if not np.isfinite(seconds) or seconds < 0:
             raise ValueError("Elapsed seconds must be finite and nonnegative")
         self.elapsed += seconds
-        while self.elapsed >= 1:
-            self.elapsed -= 1
-            self.time += 1
-            self.step(self.rain_mm_h, 0.25)
-            self.rain_mm_h = rainfall(self.terrain.grain, self.directions, self.radius_km, self.time)
+        # When slowing down, drain the outstanding fast-forward interval in
+        # one batch instead of blocking the viewer on hundreds of rain maps.
+        interval = 300 if accelerated else max(1, int(self.elapsed))
+        while self.elapsed >= interval:
+            self.elapsed -= interval
+            self.time += interval
+            next_rain = rainfall(self.terrain.grain, self.directions, self.radius_km, self.time)
+            rain = (self.rain_mm_h + next_rain) * 0.5 if interval > 1 else self.rain_mm_h
+            self.step(rain, 0.25 * interval)
+            self.rain_mm_h = next_rain
 
     def step(self, rain_mm_h, hours):
         """Move excess water downhill and return evaporated water to the atmosphere."""
         water = self.water_mm + rain_mm_h * hours
         water = np.maximum(0, water - 0.8 * hours)
-        flow = np.maximum(0, water - 1.0) * self.drainage * self.land
+        drainage = 1 - (1 - self.drainage)**(hours * 4)
+        flow = np.maximum(0, water - 1.0) * drainage * self.land
+        self.erosion += flow.mean() * 0.00002
         incoming = np.bincount(self.destination.ravel(), weights=(flow * self.area).ravel(),
                                minlength=water.size).reshape(water.shape)
         water += incoming / self.area - flow

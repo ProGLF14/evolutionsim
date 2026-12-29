@@ -28,6 +28,20 @@ Over water, keep scrolling in to dive toward the seabed. Hold the **right mouse 
 
 The bottom readout shows the coordinates and ground elevation or total water depth at the pointer. The top readout shows the camera's depth below the water surface during a dive. The viewer uses clear water and extra lighting so the seabed remains visible at depth.
 
+## Timeline and evolution
+
+Use the buttons along the bottom or keys **1–7** for **1×, 2×, 4×, 8×, 50×, 100×, and 1000×**. Press **P** or the pause button to pause and resume. The clock shows elapsed simulation time. Camera movement uses real time. Press **R** to reset the view without restarting the simulation.
+
+Press **C** or click the stage at the right end of the timeline to follow a colony's largest living descendant. If you start from orbit, the viewer selects the nearest vent. You can also select a vent with **V** first. Drag to orbit the creature, scroll to zoom, and use **Esc** to return. The thin line above the controls tracks body length on a logarithmic scale.
+
+The first successful cell division of each type can establish a multicellular branch. Both cells contribute one energy unit. Each branch inherits its founder's traits and must gain enough energy to reproduce. The feeder lineage uses vent energy. The hunter lineage consumes feeders. Larger descendants retain more cells, allowing body size to increase beyond the limits of a single cell.
+
+The simulation uses compressed generations. Descendants progress from attached cells through swimmers and finned animals to shore crawlers. At 2 m they develop dinosaur-like bodies, up to 6 m for feeders and 8 m for hunters. The creature view shows a representative of the lineage. The population counter includes its other members.
+
+The terrain changes every 300 simulation seconds. Regional uplift and erosion from runoff change elevations and coastlines. Green cover spreads across lowlands as feeder descendants grow. The simulation recalculates water drainage on the evolving surface.
+
+At 50× and above the viewer uses longer steps for cells and rainfall to keep the simulation responsive. The results can differ from a slower run, especially for hunting and survival.
+
 ## Free camera
 
 Zoom to within 40 km of the ground or seabed, then press **F**. The camera can fly through the water surface and stays between 10 m and 40 km above the rock.
@@ -67,7 +81,7 @@ Each daughter inherits its parent's type, radius, speed, upkeep, and energy effi
 
 The microscope shows the latest offspring's generation and the change from its parent. Founders are generation zero. Each daughter is one generation beyond its parent.
 
-Cell positions are measured in micrometers relative to the vent mouth. The model uses game energy units and advances in 0.1-second steps of viewer time, independently of the accelerated weather clock.
+Cell positions are measured in micrometers relative to the vent mouth. The model uses game energy units and normally advances in 0.1-second steps of simulation time. Weather advances 15 simulated minutes per simulation second.
 
 ## Use the world in Python
 
@@ -84,6 +98,8 @@ print(world.water_depth_km(0, 0, 1))       # Ocean depth or rainwater depth in k
 vent = world.vents[0]
 colony = world.colony_at(vent)
 print(colony.counts())                     # Feeders and hunters
+world.advance(300, accelerated=True)       # Fast-forward the planet and colony
+print(colony.ecosystem.largest)            # Largest surviving multicellular branch
 print(vent.source_depth_km, vent.heat_kw, vent.chemicals_g_s)
 print(world.vent_field.sample(vent.direction, vent.height_m))  # Fluid at the mouth
 print(world.gravity_at(0, 0, 3000))         # Acceleration vector in m/s²

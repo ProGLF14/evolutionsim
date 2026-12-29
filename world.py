@@ -75,10 +75,22 @@ class World:
             self.colonies[vent] = Colony(vent, seed)
         return self.colonies[vent]
 
-    def advance(self, seconds):
-        self.water_cycle.advance(seconds)
+    @property
+    def time(self):
+        return self.water_cycle.time + self.water_cycle.elapsed
+
+    def advance(self, seconds, accelerated=False):
+        self.water_cycle.advance(seconds, accelerated)
         for colony in self.colonies.values():
-            colony.advance(seconds)
+            colony.advance(seconds, accelerated)
+        epoch = int(self.time // 300)
+        if epoch != self.terrain.epoch:
+            self.terrain.epoch = epoch
+            feeders = [colony.ecosystem.lineages.get(1) for colony in self.colonies.values()]
+            length = max((b.length_m for b in feeders if b and b.population), default=0)
+            coverage = min(1, (length / 0.5)**0.25)
+            self.terrain.evolve(self.time, coverage, min(0.25, self.water_cycle.erosion))
+            self.water_cycle.update_routes()
 
     @property
     def sea_level_km(self):

@@ -60,6 +60,7 @@ uniform float radius;
 uniform float span;
 uniform float ground;
 uniform bool flying;
+uniform bool creature;
 uniform vec3 layers[4];
 uniform bool water;
 in vec2 offset;
@@ -76,33 +77,44 @@ float rock_relief(vec3 km) {
     return relief;
 }
 
+float elevation_at(vec3 direction) {
+    vec2 uv = vec2(atan(direction.x, direction.z) / 6.2831853 + 0.5,
+                   asin(clamp(direction.y, -1.0, 1.0)) / 3.14159265 + 0.5);
+    vec2 size = vec2(textureSize(elevations, 0));
+    uv = (uv * vec2(size.x, size.y - 1.0) + 0.5) / size;
+    return texture(elevations, uv).r;
+}
+
 void main() {
     // A dense patch follows the camera, including across the poles and seam.
     vec2 delta = offset * span;
-    if (flying) {
+    if (flying || creature) {
         // Spread the outer vertices out to the horizon while retaining detail nearby.
         float range = log(1.0 + 0.4 * radius / span);
         delta = sign(offset) * span * (exp(abs(offset) * range) - 1.0);
     }
     vec3 direction = normalize(center + (delta.x * east + delta.y * north) / radius);
-    vec2 uv = vec2(atan(direction.x, direction.z) / 6.2831853 + 0.5,
-                   asin(clamp(direction.y, -1.0, 1.0)) / 3.14159265 + 0.5);
-    vec2 size = vec2(textureSize(elevations, 0));
-    uv = (uv * vec2(size.x, size.y - 1.0) + 0.5) / size;
-    height = texture(elevations, uv).r;
+    height = elevation_at(direction);
     // Roughness at scales smaller than the global elevation grid.
     vec3 km = direction * radius;
     float detail = smoothstep(0.0, 0.1, abs(height));
     if (!flying) detail *= 1.0 - smoothstep(80.0, 160.0, span);
     float relief = rock_relief(km);
-    height += detail * (flying ? relief : clamp(relief, -0.09 * span, 0.09 * span));
+    height += detail * (flying || creature ? relief : clamp(relief, -0.09 * span, 0.09 * span));
     // Project relative to the selected ground point, in kilometers. This
     // preserves meter-scale detail even when the planet is thousands of km wide.
     float altitude = water ? sea_level : height;
     float distance = length(center * radius + delta.x * east + delta.y * north);
     float scale = (radius + altitude) / distance;
     float drop = dot(delta, delta) * scale / (radius + distance);
-    point = scale * (delta.x * east + delta.y * north) + center * (altitude - ground - drop);
+    float reference = ground;
+    if (creature) {
+        // Use the identical GPU sample at the animal's feet to avoid a height
+        // mismatch between the CPU and GPU at millimeter scales.
+        float bed = elevation_at(center);
+        reference = bed + smoothstep(0.0, 0.1, abs(bed)) * rock_relief(center * radius);
+    }
+    point = scale * (delta.x * east + delta.y * north) + center * (altitude - reference - drop);
     float step_km = flying ? max(0.001, length(delta) / 24.0) : span / 160.0;
     float dx = rock_relief(km + east * step_km) - rock_relief(km - east * step_km);
     float dy = rock_relief(km + north * step_km) - rock_relief(km - north * step_km);
@@ -124,8 +136,10 @@ uniform float eye_height;
 uniform bool water;
 uniform bool local;
 uniform bool flying;
+uniform bool creature;
 uniform vec3 origin;
 uniform float time;
+uniform sampler2D cover;
 in vec3 point;
 in vec3 surface_normal;
 in float height;
@@ -193,13 +207,24 @@ void main() {
     float edge = pow(1.0 - max(dot(view, radial), 0.0), 4.0);
     vec3 lit = rock * (0.13 + 1.05 * sun) + edge * vec3(0.12, 0.14, 0.16);
     if (height >= sea_level) {
+        vec2 coordinates = vec2(atan(radial.x, radial.z) / 6.2831853 + 0.5,
+                                asin(clamp(radial.y, -1.0, 1.0)) / 3.14159265 + 0.5);
+        float growth = texture(cover, coordinates).r;
+        float green = smoothstep(0.24, 0.72, growth + growth * (medium.x + fine.y) * 0.65);
+        vec3 plants = mix(vec3(0.09, 0.24, 0.105), vec3(0.39, 0.48, 0.14), coarse.x + 0.5);
+        lit = mix(lit, plants * (0.25 + 0.88 * sun) * (1.0 + 0.4 * detail.x), green);
         // Rain darkens the bedrock. Excess water collects in low spots.
-        float damp = smoothstep(0.0, 3.0, wet.y);
+        float damp = smoothstep(0.0, 3.0, wet.y) * (1.0 - smoothstep(30.0, 300.0, clearance));
         float pool = smoothstep(2.0, 14.0, wet.y - 16.0 * (0.5 + fine.x));
+        pool *= 1.0 - smoothstep(1.0, 30.0, clearance);
         float sheen = pow(max(0.0, dot(reflect(-light, n), view)), 20.0);
         lit *= 1.0 - 0.42 * damp;
         lit += damp * sheen * vec3(0.48, 0.53, 0.57);
         lit = mix(lit, vec3(0.05, 0.19, 0.24) + vec3(0.13) * sheen, pool * 0.85);
+        if (creature) {
+            float shadow = length(point / clearance * vec3(1.0, 2.6, 0.0));
+            lit *= 0.58 + 0.42 * smoothstep(0.025, 0.16, shadow);
+        }
     }
     if (eye_height < 0.0) {
         // Underwater, distant rock fades into blue water. Keep the nearby bed visible.
@@ -268,17 +293,21 @@ class Globe:
         self.program["local"].value = False
         self.local_program["local"].value = True
         vertices, indices = mesh(world)
-        vertex_buffer = context.buffer(vertices.tobytes())
+        self.vertex_buffer = context.buffer(vertices.tobytes())
         index_buffer = context.buffer(indices.tobytes())
         self.surface = context.vertex_array(
             self.program,
-            [(vertex_buffer, "3f 3f 1f", "position", "normal", "elevation")],
+            [(self.vertex_buffer, "3f 3f 1f", "position", "normal", "elevation")],
             index_buffer,
         )
 
         heights = world.terrain.heights.astype("f4")
         self.elevations = context.texture(heights.shape[::-1], 1, heights.tobytes(), dtype="f4")
         self.elevations.repeat_y = False
+        self.cover = context.texture(heights.shape[::-1], 1, world.terrain.cover.astype("f4").tobytes(), dtype="f4")
+        self.cover.repeat_y = False
+        self.program["cover"].value = 3
+        self.local_program["cover"].value = 3
         self.local_program["elevations"].value = 1
         axis = np.linspace(-1, 1, 481, dtype="f4")
         offsets = np.stack(np.meshgrid(axis, axis), axis=-1)
@@ -287,6 +316,12 @@ class Globe:
             [(context.buffer(offsets.tobytes()), "2f", "offset")],
             context.buffer(triangles(len(axis), len(axis), wrap=False).tobytes()),
         )
+
+    def update_terrain(self):
+        vertices, _ = mesh(self.world)
+        self.vertex_buffer.write(vertices.tobytes())
+        self.elevations.write(self.world.terrain.heights.astype("f4").tobytes())
+        self.cover.write(self.world.terrain.cover.astype("f4").tobytes())
 
     def update_water(self):
         cycle = self.world.water_cycle
@@ -300,9 +335,10 @@ class Globe:
         self.sky.render(vertices=3)
 
     def draw(self, projection_view, eye, light, frame, clearance, eye_height, time, looking_up,
-             flight=None):
+             flight=None, creature=False):
         self.grain.use(location=0)
         self.surface_map.use(location=2)
+        self.cover.use(location=3)
         if flight is not None or (clearance <= LOCAL_RANGE_KM and not looking_up):
             program, surface = self.local_program, self.patch
             self.elevations.use(location=1)
@@ -311,7 +347,7 @@ class Globe:
             ground = flight.ground if flight else self.world.terrain.elevation_at(*frame[0])
             program["ground"].value = ground
             program["origin"].value = tuple(frame[0] * (self.world.radius_km + ground))
-            program["span"].value = clearance if flight else 4 * clearance
+            program["span"].value = clearance if flight or creature else 4 * clearance
         else:
             program, surface = self.program, self.surface
         program["projection_view"].value = tuple(projection_view)
@@ -322,10 +358,11 @@ class Globe:
         program["eye_height"].value = eye_height
         program["time"].value = time
         program["flying"].value = flight is not None
+        program["creature"].value = creature
         if not looking_up:
             program["water"].value = False
             surface.render()
-            if program is self.local_program:
+            if program is self.local_program and not creature:
                 self.vent_renderer.draw(projection_view, frame, ground, light, time)
         if eye_height < 0 and (looking_up or flight):
             program["water"].value = True

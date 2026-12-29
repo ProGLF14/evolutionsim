@@ -82,6 +82,21 @@ class Terrain:
         relief += highlands * (2.8 * ridges + 0.12 * sample(45))
         fill_small_basins(relief, max(1, width * width // 4096))
         self.heights = np.clip(relief, -10.2, 8.6)
+        self.original = self.heights.copy()
+        self.uplift = sample(1.7) + 0.4 * sample(4.0)
+        self.uplift /= np.max(np.abs(self.uplift))
+        self.cover = np.zeros_like(self.heights)
+        self.epoch = 0
+
+    def evolve(self, time, vegetation, erosion):
+        """Move broad landforms, erode the highlands and spread vent-fed ground cover."""
+        drift = np.sin(time / 12000)
+        self.heights[:] = self.original + 0.75 * drift * self.uplift
+        self.heights -= np.maximum(self.original, 0) * erosion
+        # The deep vent sites remain submerged as the shore moves.
+        self.heights[self.original < -0.1] = np.minimum(self.heights[self.original < -0.1], -0.08)
+        lowland = np.clip(1 - self.heights / 2.3, 0, 1)
+        self.cover[:] = np.clip(vegetation * (0.45 + 0.8 * lowland + 0.35 * self.uplift), 0, 1)
 
     def elevation_at(self, x: float, y: float, z: float) -> float:
         """Interpolate the elevation in km along a direction from the center."""
