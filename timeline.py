@@ -8,7 +8,7 @@ from pyglet.window import key
 from microscope import distance_label
 
 
-SPEEDS = (1, 2, 4, 8, 50, 100)
+SPEEDS = (1, 2, 4, 8, 50, 100, 1000)
 HEIGHT = 39
 
 
@@ -45,7 +45,7 @@ class Timeline:
     def key_press(self, symbol):
         if symbol == key.P:
             self.select(0)
-        elif key._1 <= symbol < key._1 + len(SPEEDS):
+        elif key._1 <= symbol <= key._7:
             self.select(SPEEDS[symbol - key._1])
         else:
             return False
