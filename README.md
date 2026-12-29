@@ -5,7 +5,7 @@ My evolution simulator
 
 The world has a 3,000 km reference radius and a rocky surface with basins, plateaus, and mountain ranges. The terrain comes from 3D noise sampled on a sphere. The default seed of 42 produces elevations from about −7,672 m to +8,600 m. Change `World(seed=42)` to another nonnegative integer seed to generate a different landscape.
 
-The six layers run from the upper crust through the lower crust, upper mantle, lower mantle, upper core, and lower core. Terrain changes the thickness of the upper crust. The deeper boundaries stay spherical.
+Water fills basins up to zero elevation. The land and seabed are bare reddish-brown rock. The six layers run from the upper crust through the lower crust, upper mantle, lower mantle, upper core, and lower core. Terrain changes the thickness of the upper crust. The deeper boundaries stay spherical.
 
 ## Run the viewer
 
@@ -16,7 +16,11 @@ python -m pip install -r requirements.txt
 python main.py
 ```
 
-Drag with the left mouse button to rotate the globe, scroll to zoom, and press **R** to reset the view. Hover over the surface to read latitude, longitude, and elevation in meters relative to the reference radius. Blue-gray rock marks low basins. Tan, rust, and pale rock mark progressively higher ground.
+Drag with the left mouse button to rotate the globe. Point at a spot and scroll in to approach it. The viewer adds finer rock detail close to the ground.
+
+Over water, keep scrolling in to dive toward the seabed. Hold the **right mouse button** underwater to look up at the surface, then release to look down. Scroll out to rise. Press **R** to reset the view.
+
+The bottom readout shows the coordinates and ground elevation or total water depth at the pointer. The top readout shows the camera's depth below the water surface during a dive. The viewer uses clear water and extra lighting so the seabed remains visible at depth.
 
 ## Use the world in Python
 
@@ -27,6 +31,7 @@ from world import World
 
 world = World(seed=42)
 print(world.terrain.elevation_at(0, 0, 1))  # Elevation in km
+print(world.water_depth_km(0, 0, 1))       # Water depth in km, zero on land
 print(world.gravity_at(0, 0, 3000))         # Acceleration vector in m/s²
 print(world.layer_at_depth(120).name)  # Lower crust
 print(world.layer_at(0, 0, 0).name)    # Lower core

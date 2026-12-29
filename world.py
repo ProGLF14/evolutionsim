@@ -50,6 +50,10 @@ class World:
     def terrain(self) -> Terrain:
         return Terrain(self.seed)
 
+    def water_depth_km(self, x: float, y: float, z: float) -> float:
+        """Water fills the space between the rock and zero elevation."""
+        return max(0.0, -self.terrain.elevation_at(x, y, z))
+
     def gravity_at(self, x: float, y: float, z: float) -> tuple[float, float, float]:
         """Acceleration toward the center in m/s², using a uniform spherical mass."""
         distance = hypot(x, y, z)

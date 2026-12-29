@@ -1,11 +1,16 @@
-"""Build and draw a displaced, lit globe with OpenGL."""
+"""Build and draw the rocky surface and its water layer with OpenGL."""
 
+import moderngl
 import numpy as np
+
+
+LOCAL_RANGE_KM = 40
 
 
 VERTEX_SHADER = """
 #version 330
 uniform mat4 projection_view;
+uniform bool water;
 in vec3 position;
 in vec3 normal;
 in float elevation;
@@ -14,10 +19,64 @@ out vec3 surface_normal;
 out float height;
 
 void main() {
-    point = position;
+    point = water ? normalize(position) : position;
     surface_normal = normal;
     height = elevation;
-    gl_Position = projection_view * vec4(position, 1.0);
+    gl_Position = projection_view * vec4(point, 1.0);
+}
+"""
+
+LOCAL_VERTEX_SHADER = """
+#version 330
+uniform mat4 projection_view;
+uniform sampler2D elevations;
+uniform sampler3D grain;
+uniform vec3 center;
+uniform vec3 east;
+uniform vec3 north;
+uniform float radius;
+uniform float span;
+uniform float ground;
+uniform bool water;
+in vec2 offset;
+out vec3 point;
+out vec3 surface_normal;
+out float height;
+
+float rock_relief(vec3 km) {
+    float ridges = texture(grain, km * 0.018).r - 0.5;
+    float hills = texture(grain, km * 0.11).g - 0.5;
+    float boulders = texture(grain, km * 0.9).b - 0.5;
+    float stones = texture(grain, km * 6.0).r - 0.5;
+    return 0.32 * ridges + 0.065 * hills + 0.009 * boulders + 0.0011 * stones;
+}
+
+void main() {
+    // A dense patch follows the camera, including across the poles and seam.
+    vec2 delta = offset * span;
+    vec3 direction = normalize(center + (delta.x * east + delta.y * north) / radius);
+    vec2 uv = vec2(atan(direction.x, direction.z) / 6.2831853 + 0.5,
+                   asin(clamp(direction.y, -1.0, 1.0)) / 3.14159265 + 0.5);
+    vec2 size = vec2(textureSize(elevations, 0));
+    uv = (uv * vec2(size.x, size.y - 1.0) + 0.5) / size;
+    height = texture(elevations, uv).r;
+    // Roughness at scales smaller than the global elevation grid.
+    vec3 km = direction * radius;
+    float detail = 1.0 - smoothstep(80.0, 160.0, span);
+    float relief = rock_relief(km);
+    height += clamp(relief, -0.09 * span, 0.09 * span) * detail;
+    // Project relative to the selected ground point, in kilometers. This
+    // preserves meter-scale detail even when the planet is thousands of km wide.
+    float altitude = water ? 0.0 : height;
+    float distance = length(center * radius + delta.x * east + delta.y * north);
+    float scale = (radius + altitude) / distance;
+    float drop = dot(delta, delta) * scale / (radius + distance);
+    point = scale * (delta.x * east + delta.y * north) + center * (altitude - ground - drop);
+    float step_km = span / 160.0;
+    float dx = rock_relief(km + east * step_km) - rock_relief(km - east * step_km);
+    float dy = rock_relief(km + north * step_km) - rock_relief(km - north * step_km);
+    surface_normal = normalize(direction - (east * dx + north * dy) * detail / (2.0 * step_km));
+    gl_Position = projection_view * vec4(point, 1.0);
 }
 """
 
@@ -26,33 +85,94 @@ FRAGMENT_SHADER = """
 uniform vec3 eye;
 uniform vec3 light;
 uniform sampler3D grain;
+uniform float radius;
+uniform float clearance;
+uniform float eye_height;
+uniform bool water;
+uniform bool local;
+uniform vec3 origin;
+uniform float time;
 in vec3 point;
 in vec3 surface_normal;
 in float height;
 out vec4 color;
 
 void main() {
-    // Rock colors follow elevation in kilometers.
-    vec3 rock = mix(vec3(0.10, 0.15, 0.22), vec3(0.27, 0.39, 0.43),
-                    smoothstep(-6.0, -0.6, height));
-    rock = mix(rock, vec3(0.56, 0.49, 0.35), smoothstep(-0.7, 0.5, height));
-    rock = mix(rock, vec3(0.66, 0.39, 0.23), smoothstep(0.5, 3.0, height));
-    rock = mix(rock, vec3(0.96, 0.91, 0.81), smoothstep(3.0, 7.0, height));
-
-    // Fine surface texture stays fixed to the rock as the camera moves.
-    vec3 grain1 = texture(grain, point * 5.0).rgb - 0.5;
-    vec3 grain2 = texture(grain, point * 22.0).rgb - 0.5;
-    vec3 grain3 = texture(grain, point * 95.0).rgb - 0.5;
-    vec3 detail = grain1 + grain2 * 0.65 + grain3 * 0.4;
-    rock *= 1.0 + 0.45 * detail.x;
-    vec3 n = normalize(surface_normal + 0.36 * detail);
     vec3 view = normalize(eye - point);
+    vec3 km = local ? origin + point : point * radius;
+    vec3 radial = normalize(km);
+    float distance_km = length(eye - point) * (local ? 1.0 : radius);
+    float closeup = 1.0 - smoothstep(2.0, 120.0, clearance);
+    vec3 coarse = texture(grain, km * 0.002).rgb - 0.5;
+    vec3 medium = texture(grain, km * 0.029).rgb - 0.5;
+    vec3 fine = texture(grain, km * 0.32).rgb - 0.5;
+    vec3 chips = texture(grain, km * 2.8).rgb - 0.5;
+    vec3 grit = texture(grain, km * 14.0).rgb - 0.5;
+    vec3 sand = texture(grain, km * 57.0).rgb - 0.5;
+    vec3 detail = coarse + medium * 0.8 + fine * 0.65 + chips * 0.45 + grit * 0.32 + sand * 0.24;
+
+    if (water) {
+        if (height >= 0.0) discard;
+        vec3 ripples = texture(grain, km * 1.7 + vec3(time * 0.06, 0, 0)).rgb - 0.5;
+        vec3 waves = normalize(radial + 0.16 * (fine + ripples + grit * 0.55));
+        float facing = abs(dot(view, waves));
+        float reflection = pow(1.0 - facing, 4.0);
+        float sparkle = pow(max(0.0, dot(reflect(-light, waves), view)), 70.0);
+        if (eye_height < 0.0) {
+            vec3 refracted = normalize(-view + (waves - radial) * 1.3);
+            float light_in = max(0.0, dot(refracted, light));
+            vec3 ceiling = vec3(0.08, 0.52, 0.68) + vec3(0.54, 0.64, 0.54) * pow(light_in, 6.0);
+            ceiling *= 0.9 + 0.45 * (ripples.x + grit.y);
+            ceiling += vec3(0.18, 0.33, 0.36) * pow(1.0 - abs(ripples.y + fine.z), 16.0);
+            float mist = 1.0 - exp(-0.3 * distance_km);
+            color = vec4(mix(ceiling, vec3(0.012, 0.21, 0.30), mist), 1.0);
+            return;
+        }
+        float depth = smoothstep(0.0, 4.0, -height);
+        vec3 sea = mix(vec3(0.035, 0.52, 0.57), vec3(0.012, 0.13, 0.26), depth);
+        sea *= 0.4 + 0.7 * max(dot(radial, light), 0.0);
+        sea += vec3(0.34, 0.49, 0.57) * reflection + sparkle * 0.7;
+        float opacity = mix(0.76 + 0.22 * depth, 0.51 + 0.19 * depth, closeup);
+        color = vec4(sea, min(1.0, opacity + reflection * 0.55 + sparkle));
+        return;
+    }
+
+    // Iron-rich bare rock. Fine fractures and mineral flecks remain fixed in place.
+    vec3 rock = mix(vec3(0.37, 0.16, 0.095), vec3(0.76, 0.37, 0.20),
+                    smoothstep(-2.0, 5.0, height + 1.6 * coarse.x));
+    rock *= 1.0 + 0.62 * detail.x;
+    rock *= 1.0 + 0.22 * (sand.g + grit.r);
+    float cracks = 1.0 - smoothstep(0.0, 0.05, abs(fine.y + 0.4 * chips.y + 0.3 * grit.y));
+    rock *= 1.0 - 0.28 * cracks;
+    vec3 normal = surface_normal;
+    if (local) {
+        vec3 slope = normalize(cross(dFdx(point), dFdy(point)));
+        normal = normalize(mix(surface_normal, slope, 0.18));
+    }
+    vec3 n = normalize(normal + 0.38 * detail);
     float sun = max(dot(n, light), 0.0);
-    float edge = pow(1.0 - max(dot(view, normalize(point)), 0.0), 4.0);
+    float edge = pow(1.0 - max(dot(view, radial), 0.0), 4.0);
     vec3 lit = rock * (0.13 + 1.05 * sun) + edge * vec3(0.12, 0.14, 0.16);
+    if (eye_height < 0.0) {
+        // Underwater, distant rock fades into blue water. Keep the nearby bed visible.
+        float haze = 1.0 - exp(-0.24 * distance_km);
+        float caustic = texture(grain, km * 1.5 + vec3(time * 0.04, 0, 0)).g - 0.5;
+        float glint = pow(max(0.0, 1.0 - abs(fine.x + caustic + grit.z * 0.3) * 7.0), 3.0);
+        lit = lit * vec3(0.72, 1.15, 1.35) + vec3(0.025, 0.11, 0.14);
+        lit += vec3(0.14, 0.26, 0.25) * glint * exp(0.4 * height);
+        lit = mix(lit, vec3(0.012, 0.21, 0.30), haze);
+    }
     color = vec4(lit, 1.0);
 }
 """
+
+
+def triangles(rows, columns, wrap):
+    ids = np.arange(rows * columns, dtype=np.uint32).reshape(rows, columns)
+    left = ids[:-1] if wrap else ids[:-1, :-1]
+    right = np.roll(left, -1, axis=1) if wrap else ids[:-1, 1:]
+    return np.stack((left, right, left + columns,
+                     right, right + columns, left + columns), axis=-1)
 
 
 def mesh(world):
@@ -68,36 +188,77 @@ def mesh(world):
     vertices = np.concatenate((points, normals, heights[..., None]), axis=-1)
 
     # Connect each longitude to the next, including the seam.
-    ids = np.arange(heights.size, dtype=np.uint32).reshape(heights.shape)
-    left = ids[:-1]
-    right = np.roll(left, -1, axis=1)
-    stride = heights.shape[1]
-    triangles = np.stack((left, right, left + stride,
-                          right, right + stride, left + stride), axis=-1)
-    return vertices.astype("f4"), triangles
+    return vertices.astype("f4"), triangles(*heights.shape, wrap=True)
 
 
 class Globe:
     def __init__(self, context, world):
+        self.context = context
+        self.world = world
         self.program = context.program(vertex_shader=VERTEX_SHADER,
                                        fragment_shader=FRAGMENT_SHADER)
+        self.local_program = context.program(vertex_shader=LOCAL_VERTEX_SHADER,
+                                             fragment_shader=FRAGMENT_SHADER)
         rng = np.random.default_rng(world.seed)
         grain = rng.integers(0, 256, (64, 64, 64, 3), dtype=np.uint8)
         self.grain = context.texture3d((64, 64, 64), 3, grain.tobytes())
         self.grain.build_mipmaps()
-        self.program["grain"].value = 0
-        vertices, triangles = mesh(world)
+        for program in (self.program, self.local_program):
+            program["grain"].value = 0
+            program["radius"].value = world.radius_km
+        self.program["local"].value = False
+        self.local_program["local"].value = True
+        vertices, indices = mesh(world)
         vertex_buffer = context.buffer(vertices.tobytes())
-        index_buffer = context.buffer(triangles.tobytes())
+        index_buffer = context.buffer(indices.tobytes())
         self.surface = context.vertex_array(
             self.program,
             [(vertex_buffer, "3f 3f 1f", "position", "normal", "elevation")],
             index_buffer,
         )
 
-    def draw(self, projection_view, eye, light):
+        heights = world.terrain.heights.astype("f4")
+        self.elevations = context.texture(heights.shape[::-1], 1, heights.tobytes(), dtype="f4")
+        self.elevations.repeat_y = False
+        self.local_program["elevations"].value = 1
+        axis = np.linspace(-1, 1, 321, dtype="f4")
+        offsets = np.stack(np.meshgrid(axis, axis), axis=-1)
+        self.patch = context.vertex_array(
+            self.local_program,
+            [(context.buffer(offsets.tobytes()), "2f", "offset")],
+            context.buffer(triangles(len(axis), len(axis), wrap=False).tobytes()),
+        )
+
+    def draw(self, projection_view, eye, light, frame, clearance, eye_height, time, looking_up):
         self.grain.use(location=0)
-        self.program["projection_view"].value = tuple(projection_view)
-        self.program["eye"].value = tuple(eye)
-        self.program["light"].value = tuple(light)
-        self.surface.render()
+        if clearance < LOCAL_RANGE_KM and not looking_up:
+            program, surface = self.local_program, self.patch
+            self.elevations.use(location=1)
+            for name, vector in zip(("center", "east", "north"), frame):
+                program[name].value = tuple(vector)
+            ground = self.world.terrain.elevation_at(*frame[0])
+            program["ground"].value = ground
+            program["origin"].value = tuple(frame[0] * (self.world.radius_km + ground))
+            program["span"].value = 4 * clearance
+        else:
+            program, surface = self.program, self.surface
+        program["projection_view"].value = tuple(projection_view)
+        program["eye"].value = tuple(eye)
+        program["light"].value = tuple(light)
+        program["clearance"].value = clearance
+        program["eye_height"].value = eye_height
+        program["time"].value = time
+        if looking_up:
+            program["water"].value = True
+            self.context.cull_face = "front"
+            surface.render()
+            self.context.cull_face = "back"
+            return
+        program["water"].value = False
+        surface.render()
+        if eye_height >= 0:
+            program["water"].value = True
+            self.context.enable(moderngl.BLEND)
+            self.context.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
+            surface.render()
+            self.context.disable(moderngl.BLEND)
