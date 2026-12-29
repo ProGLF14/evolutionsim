@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from evolution import Ecosystem, FEEDER, HUNTER
+from evolution import Ecosystem, FEEDER, HUNTER, connected_cells
 
 STEP = 0.1
 UPKEEP = 0.24
@@ -17,6 +17,8 @@ DIVISION_ENERGY = {FEEDER: 28.0, HUNTER: 32.0}
 ELIGIBLE_FRACTION = 0.65
 JOIN_CHANCE = 0.10
 JOIN_RANGE_UM = 45.0
+# Soft membranes flatten slightly where they touch.
+CONTACT_FRACTION = 0.90
 BASE_HP = {FEEDER: 6, HUNTER: 12}
 BASE_ATTACK = {FEEDER: 1, HUNTER: 6}
 
@@ -115,6 +117,7 @@ class Colony:
         self.rng = np.random.default_rng(seed)
         self.band_rng = np.random.default_rng([*np.atleast_1d(seed).tolist(), 21])
         self.encounters = {FEEDER: set(), HUNTER: set()}
+        self.approaching = {FEEDER: set(), HUNTER: set()}
         self.ecosystem = Ecosystem(gravity_g, seed)
         self.cells = []
         self.bodies = []
@@ -154,9 +157,65 @@ class Colony:
                 nearby.add(pair)
                 if pair not in self.encounters[kind] and b not in a.partners:
                     if self.band_rng.random() < JOIN_CHANCE:
-                        a.partners.append(b)
-                        b.partners.append(a)
+                        self.approaching[kind].add(pair)
         self.encounters[kind] = nearby
+        self.approaching[kind].intersection_update(nearby)
+
+    def move_cells(self, kind, cells, dt):
+        """Translate each attached group together and close successful encounters."""
+        groups = list(connected_cells(cells))
+        membership = {cell: group for group in groups for cell in group}
+        for group in groups:
+            if len(group) > 1:
+                velocity = np.mean([cell.velocity for cell in group], axis=0)
+                for cell in group:
+                    cell.velocity = velocity.copy()
+
+        # A group can approach only one partner at a time. Keep the closest
+        # successful encounter so competing directions cannot pull it apart.
+        moving = set()
+        pairs = sorted(self.approaching[kind],
+                       key=lambda pair: np.linalg.norm(pair[0].position_um - pair[1].position_um))
+        for a, b in pairs:
+            left, right = membership[a], membership[b]
+            if left is right:
+                self.approaching[kind].remove((a, b))
+                continue
+            if a in moving or b in moving:
+                continue
+            offset = b.position_um - a.position_um
+            distance = np.linalg.norm(offset)
+            direction = offset / distance if distance else np.array([1., 0., 0.])
+            contact = CONTACT_FRACTION * (a.radius_um + b.radius_um)
+            speed = min(a.traits.speed_um_s, b.traits.speed_um_s)
+            travel = min(speed * dt, (distance - contact) / 2)
+            # Raise both sides equally if one would otherwise hit the rock.
+            shift = direction * travel
+            lift = max(0, max(cell.radius_um - cell.position_um[2] - shift[2] for cell in left),
+                       max(cell.radius_um - cell.position_um[2] + shift[2] for cell in right))
+            for group, sign in ((left, 1), (right, -1)):
+                delta = shift * sign
+                delta[2] += lift
+                for cell in group:
+                    cell.velocity = delta / dt
+                    moving.add(cell)
+            if distance - 2 * travel <= contact + 1e-9:
+                a.partners.append(b)
+                b.partners.append(a)
+                self.approaching[kind].remove((a, b))
+
+        for group in groups:
+            delta = group[0].velocity * dt
+            floor = max(cell.radius_um - cell.position_um[2] for cell in group)
+            delta[2] = max(delta[2], floor)
+            if group[0].velocity[2] < 0 and delta[2] == floor:
+                for cell in group:
+                    cell.velocity[2] = abs(cell.velocity[2])
+            distance = np.linalg.norm(delta)
+            for cell in group:
+                cell.position_um += delta
+                cell.energy -= dt * cell.traits.upkeep + MOVE_COST * distance
+                cell.age += dt
 
     def step(self, dt=STEP):
         if self.sinking:
@@ -179,8 +238,10 @@ class Colony:
             cell.energy += dt * cell.traits.efficiency * supply * exposure * share
             drift = self.rng.normal(size=3)
             cell.velocity = 0.94 * cell.velocity + 2.4 * drift - 0.002 * p
-            self.move(cell, dt=dt)
+            self.limit_speed(cell)
+        self.move_cells(FEEDER, feeders, dt)
 
+        targets = {}
         for hunter in hunters:
             hunter.digesting = max(0, hunter.digesting - dt)
             if feeders and hunter.digesting == 0 and hunter.energy < 26:
@@ -190,9 +251,15 @@ class Colony:
             else:
                 index = None
             if index is not None and distances[index] <= 130:
-                hunter.velocity = offsets[index]
-                self.move(hunter, dt=dt, target_distance=distances[index])
-                prey = feeders[index]
+                hunter.velocity = offsets[index] / dt
+                self.limit_speed(hunter)
+                targets[hunter] = feeders[index]
+            else:
+                hunter.velocity = 0.95 * hunter.velocity + self.rng.normal(size=3)
+                self.limit_speed(hunter, wandering=True)
+        self.move_cells(HUNTER, hunters, dt)
+        for hunter, prey in targets.items():
+            if prey.hp > 0:
                 contact = np.linalg.norm(prey.position_um - hunter.position_um)
                 if contact <= prey.radius_um + hunter.radius_um and hunter.attack_cooldown == 0:
                     hunter.attack_cooldown = 0.5
@@ -200,13 +267,10 @@ class Colony:
                     if prey.hp == 0:
                         hunter.energy += max(0, prey.energy) * hunter.traits.efficiency
                         hunter.digesting = 12.0
-                        feeders.pop(index)
+                        feeders.remove(prey)
                         self.meals += 1
                     else:
                         hunter.damage += prey.attack
-            else:
-                hunter.velocity = 0.95 * hunter.velocity + self.rng.normal(size=3)
-                self.move(hunter, wandering=True, dt=dt)
 
         for cell in self.cells:
             if cell.energy <= 0 or cell.hp <= 0:
@@ -234,7 +298,9 @@ class Colony:
         traits, name, change = parent.traits.inherit(FOUNDERS[parent.kind], self.rng)
         shift = self.rng.normal(size=3)
         shift *= (parent.radius_um + traits.radius_um) / (2 * np.linalg.norm(shift))
-        parent.position_um -= shift
+        # An attached parent stays in place while the daughter buds outward.
+        if not parent.partners:
+            parent.position_um -= shift
         child = Cell(parent.kind, parent.position_um + 2 * shift, -parent.velocity,
                      parent.energy, traits=traits, generation=parent.generation + 1,
                      can_band=parent.can_band)
@@ -243,31 +309,13 @@ class Colony:
         self.last_mutation = (child.kind, child.generation, name, change)
         return child
 
-    def move(self, cell, wandering=False, dt=STEP, target_distance=None):
-        for partner in tuple(cell.partners):
-            offset = partner.position_um - cell.position_um
-            distance = np.linalg.norm(offset)
-            if distance > 2 * JOIN_RANGE_UM:
-                cell.unlink(partner)
-            elif distance > 0:
-                # Stay close without pulling the two cell centers into each other.
-                spacing = cell.radius_um + partner.radius_um + 4
-                cell.velocity += 0.15 * (distance - spacing) * offset / (distance * len(cell.partners))
+    def limit_speed(self, cell, wandering=False):
         max_speed = cell.traits.speed_um_s
         if wandering:
             max_speed *= 8 / FOUNDERS[HUNTER].speed_um_s
         speed = np.linalg.norm(cell.velocity)
         if speed > max_speed:
             cell.velocity *= max_speed / speed
-        delta = cell.velocity * dt
-        if target_distance is not None and np.linalg.norm(delta) > target_distance:
-            delta *= target_distance / np.linalg.norm(delta)
-        cell.position_um += delta
-        if cell.position_um[2] < cell.radius_um:
-            cell.position_um[2] = cell.radius_um
-            cell.velocity[2] = abs(cell.velocity[2])
-        cell.energy -= dt * cell.traits.upkeep + MOVE_COST * np.linalg.norm(delta)
-        cell.age += dt
 
     def counts(self):
         feeders = sum(cell.kind == FEEDER for cell in self.cells)

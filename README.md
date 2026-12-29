@@ -77,7 +77,7 @@ Press **V**, then **M** to inspect a colony at a vent mouth. The first visit sta
 - **Type 1** feeders draw energy from the local vent plume. The available energy is shared among the feeders.
 - **Type 2** hunters pursue nearby feeders and gain energy when they catch and consume one. They digest each meal before hunting again.
 
-Each founder has a 65% chance of being able to form bonds. When two eligible cells of the same type come within 45 µm, they have a **10% chance** to join. They get another chance if they separate and meet again. Gold rings and lines show the bonds in the microscope. Each direct bond adds 1 attack and 2 HP to both cells. The bonus ends when a partner dies or the pair moves more than 90 µm apart.
+Each founder has a 65% chance of being able to form bonds. When two eligible cells of the same type come within 45 µm, they have a **10% chance** to swim together. They get another chance if they separate and meet again. Their membranes press together on contact and the attached cells move as one group. Gold rims mark bonded cells in the microscope. Each direct bond adds 1 attack and 2 HP to both cells until a partner dies or the bond breaks.
 
 Hunters strike on contact. A feeder that survives strikes back. Both types gradually recover HP. Hunters gain energy only when they kill and eat a feeder.
 

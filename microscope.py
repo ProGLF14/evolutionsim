@@ -9,6 +9,8 @@ from pyglet.window import key
 
 from vents import AMBIENT_C, MAX_VENTS
 
+NEAR, FAR = 0.001, 32
+
 
 def distance_label(meters):
     if meters >= 1:
@@ -121,7 +123,7 @@ class Microscope:
         forward, _, up = self.axes()
         eye = Vec3(0, 0, 0 if self.free else 1)
         view = Mat4.look_at(eye, eye + forward, up)
-        projection = Mat4.perspective_projection(1 / aspect, 0.001, 32, 2 * degrees(atan(aspect / 2)))
+        projection = Mat4.perspective_projection(1 / aspect, NEAR, FAR, 2 * degrees(atan(aspect / 2)))
         return projection @ view
 
     def scale_bar(self, pixels):
@@ -302,8 +304,12 @@ out float species;
 out float reserve;
 out float bonded;
 out float hp;
+out float depth;
+out float size;
 void main() {
     gl_Position = projection_view * vec4(center, 1.0);
+    depth = gl_Position.w;
+    size = radius;
     gl_PointSize = clamp(2.0 * pixels * radius / max(0.001, gl_Position.w), 1.0, 1024.0);
     species = kind;
     reserve = energy;
@@ -318,11 +324,15 @@ in float species;
 in float reserve;
 in float bonded;
 in float hp;
+in float depth;
+in float size;
+uniform float depth_scale;
 out vec4 color;
 void main() {
     vec2 p = gl_PointCoord * 2.0 - 1.0;
     float r = length(p);
     if (hp == 0.0) {
+        gl_FragDepth = gl_FragCoord.z;
         // Collapsed, torn membranes remain after the organic material is gone.
         float edge = 0.86 + 0.08 * sin(7.0 * atan(p.y, p.x)) + 0.06 * sin(17.0 * p.x);
         if (r > edge || (r < 0.65 && p.x + 0.45 * p.y > 0.05)) discard;
@@ -332,6 +342,9 @@ void main() {
     }
     if (r > 1.0) discard;
     float z = sqrt(1.0 - r * r);
+    // Resolve overlapping membranes by their curved surface, not their centers.
+    float front = max(0.001, depth - size * z);
+    gl_FragDepth = gl_FragCoord.z - depth_scale * (1.0 / front - 1.0 / depth);
     vec3 normal = vec3(p, z);
     vec3 tint = species < 1.5 ? vec3(0.12, 0.98, 0.71) : vec3(1.0, 0.32, 0.22);
     float glow = pow(1.0 - z, 2.0);
@@ -343,31 +356,13 @@ void main() {
     cell += tint * (0.18 + 0.32 * reserve) * membrane;
     if (species > 1.5) cell *= 1.0 - 0.36 * smoothstep(0.2, 0.7, sin(20.0 * r));
     if (bonded > 0.0) {
-        float ring = smoothstep(0.69, 0.78, r) * (1.0 - smoothstep(0.91, 0.98, r));
-        cell = mix(cell, vec3(1.0, 0.84, 0.28), ring);
+        float ring = smoothstep(0.75, 0.90, r) * (1.0 - smoothstep(0.94, 1.0, r));
+        cell = mix(cell, vec3(1.0, 0.84, 0.28), 0.68 * ring);
     }
     if (hp < 0.999 && r > 0.75 && atan(p.y, p.x) > 6.2831853 * hp - 3.14159265) {
         cell *= 0.25;
     }
     color = vec4(cell, 1.0);
-}
-"""
-
-
-LINK_VERTEX = """
-#version 330
-uniform mat4 projection_view;
-in vec3 center;
-void main() {
-    gl_Position = projection_view * vec4(center, 1.0);
-}
-"""
-
-LINK_FRAGMENT = """
-#version 330
-out vec4 color;
-void main() {
-    color = vec4(1.0, 0.84, 0.28, 1.0);
 }
 """
 
@@ -387,15 +382,11 @@ class MicroscopeRenderer:
             context.buffer(indices.tobytes()),
         )
         self.cell_program = context.program(vertex_shader=CELL_VERTEX, fragment_shader=CELL_FRAGMENT)
+        self.cell_program["depth_scale"].value = NEAR * FAR / (FAR - NEAR)
         self.cell_data = context.buffer(reserve=8 * 4)
         self.spheres = context.vertex_array(
             self.cell_program,
             [(self.cell_data, "3f 1f 1f 1f 1f 1f", "center", "radius", "kind", "energy", "linked", "health")]
-        )
-        self.link_program = context.program(vertex_shader=LINK_VERTEX, fragment_shader=LINK_FRAGMENT)
-        self.link_data = context.buffer(reserve=6 * 4)
-        self.links = context.vertex_array(
-            self.link_program, [(self.link_data, "3f", "center")]
         )
 
     def draw_cells(self, scope, matrix):
@@ -404,17 +395,11 @@ class MicroscopeRenderer:
         offset = Vec3(scope.x_m, scope.y_m, scope.height_m)
         origin = np.array(scope.colony_center - offset)
         data = []
-        centers = {}
-        links = []
         for cell in scope.colony.cells:
             center = (origin + cell.position_um * 1e-6) / scope.width_m
             radius = cell.radius_um * 1e-6 / scope.width_m
             data.append((*center, radius, cell.kind, min(1.0, cell.energy / 20),
                          bool(cell.partners), cell.hp / cell.max_hp))
-            for partner in cell.partners:
-                if partner in centers:
-                    links.extend((center, centers[partner]))
-            centers[cell] = center
         for body in scope.colony.bodies:
             radius = body.radius_um * 1e-6 / scope.width_m
             if not scope.free and (abs(origin[0] + body.position_um[0] * 1e-6) > scope.width_m * (0.5 + radius)
@@ -424,13 +409,6 @@ class MicroscopeRenderer:
             data.append((*center, radius, body.kind, body.nutrients, 0, 0))
         if not data:
             return
-        if links:
-            payload = np.asarray(links, dtype="f4").tobytes()
-            if self.link_data.size < len(payload):
-                self.link_data.orphan(len(payload))
-            self.link_data.write(payload)
-            self.link_program["projection_view"].value = tuple(matrix)
-            self.links.render(moderngl.LINES, vertices=len(links))
         payload = np.asarray(data, dtype="f4").tobytes()
         if self.cell_data.size < len(payload):
             self.cell_data.orphan(len(payload))

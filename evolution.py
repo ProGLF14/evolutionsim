@@ -16,6 +16,22 @@ TREE = "Tree"
 GROWTH = {FUNGI: (300, 0.42), BUSH: (1500, 1.6), TREE: (4500, 7.8)}
 
 
+def connected_cells(cells):
+    """Walk each connected component once, including isolated cells."""
+    remaining = set(cells)
+    for cell in cells:
+        if cell not in remaining:
+            continue
+        members = [cell]
+        remaining.remove(cell)
+        for member in members:
+            for partner in member.partners:
+                if partner in remaining:
+                    remaining.remove(partner)
+                    members.append(partner)
+        yield members
+
+
 @dataclass
 class Multicellular:
     """A connected component of living cells, including all indirect partners."""
@@ -84,19 +100,10 @@ class Ecosystem:
 
     def update_groups(self, cells, seconds):
         self.groups.clear()
-        seen = set()
         for cell in cells:
             cell.bond_age = cell.bond_age + seconds if cell.partners else 0.0
-        for cell in cells:
-            if cell in seen or cell.bond_age < MATURATION_SECONDS - 1e-10:
-                continue
-            members = [cell]
-            seen.add(cell)
-            for member in members:
-                for partner in member.partners:
-                    if partner not in seen and partner.bond_age >= MATURATION_SECONDS - 1e-10:
-                        seen.add(partner)
-                        members.append(partner)
+        mature = [cell for cell in cells if cell.bond_age >= MATURATION_SECONDS - 1e-10]
+        for members in connected_cells(mature):
             if len(members) >= 2:
                 group = Multicellular(tuple(members))
                 group.share_energy(seconds)
