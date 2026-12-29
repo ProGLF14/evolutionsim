@@ -1,6 +1,6 @@
 """A local, meter-based view of a selected patch of the world's surface."""
 
-from math import atan, atan2, cos, degrees, floor, log10, pi, sin
+from math import atan, atan2, cos, degrees, floor, hypot, log10, pi, sin
 import moderngl
 import numpy as np
 
@@ -43,7 +43,7 @@ class Microscope:
             for vent in group:
                 offset = (Vec3(*vent.direction) - self.origin) * (world.radius_km * 1000)
                 self.vents.append((offset.dot(self.east), offset.dot(self.north), vent.height_m))
-            nearest = min(range(len(group)), key=lambda i: np.hypot(*self.vents[i][:2]))
+            nearest = min(range(len(group)), key=lambda i: hypot(*self.vents[i][:2]))
             self.colony = world.colony_at(group[nearest])
             self.colony_center = Vec3(*self.vents[nearest])
 
@@ -96,7 +96,8 @@ class Microscope:
         floor_height = 0.0
         for x, y, height in self.vents:
             base = 0.45 + height * 0.27
-            distance = np.hypot(self.x_m - x, self.y_m - y)
+            # Pyglet's Vec3 multiplication expects a Python scalar for the map pin.
+            distance = hypot(self.x_m - x, self.y_m - y)
             taper = max(0.0, min(1.0, (base - distance) / (base - 0.45)))
             floor_height = max(floor_height, height * (1 - (1 - taper)**0.65))
         if self.free:
