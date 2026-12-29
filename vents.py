@@ -28,6 +28,10 @@ class Vent:
     flow_l_s: float
     fluid: Fluid
 
+    def plume_strength(self, horizontal_m, rise_m):
+        width = 0.7 + 0.22 * max(0, rise_m) * (self.flow_l_s / 10)**0.5
+        return exp(-0.5 * (horizontal_m / width)**2 - abs(rise_m) / (12 if rise_m >= 0 else 1.2))
+
     @property
     def heat_kw(self):
         """Heat flow above ambient, using a constant heat capacity for water."""
@@ -116,9 +120,7 @@ class VentField:
         for vent in group:
             horizontal = np.linalg.norm(np.asarray(direction) - vent.direction) * self.radius_m
             rise = height_m - vent.height_m
-            width = 0.7 + 0.22 * max(0, rise) * (vent.flow_l_s / 10)**0.5
-            strength = exp(-0.5 * (horizontal / width)**2)
-            strength *= exp(-abs(rise) / (12 if rise >= 0 else 1.2))
+            strength = vent.plume_strength(horizontal, rise)
             weight += strength
             heat += (vent.fluid.temperature_c - AMBIENT_C) * strength
             sulfide += vent.fluid.sulfide_mg_l * strength

@@ -28,6 +28,12 @@ class Viewer(pyglet.window.Window):
         self.vent_target = None
         self.scale_line = pyglet.shapes.Rectangle(0, 0, 1, 3, color=(240, 245, 250))
         self.scale_text = pyglet.text.Label("", font_size=10, anchor_x="center")
+        self.map_border = pyglet.shapes.Rectangle(0, 0, 1, 1, color=(190, 210, 221))
+        self.map_pin = pyglet.shapes.Circle(0, 0, 4, color=(255, 235, 157))
+        self.feeder_count = pyglet.text.Label("", font_size=11, color=(70, 239, 185, 255))
+        self.hunter_count = pyglet.text.Label("", font_size=11, color=(255, 130, 105, 255))
+        self.events = pyglet.text.Label("", font_size=10, color=(225, 235, 245, 255))
+        self.colony_panel = pyglet.shapes.Rectangle(10, 0, 174, 79, color=(10, 22, 35, 200))
         self.title = pyglet.text.Label("Rocky world", font_size=15, weight="bold")
         self.stats = pyglet.text.Label(
             f"{world.radius_km:,.0f} km radius    ·    "
@@ -48,16 +54,19 @@ class Viewer(pyglet.window.Window):
         self.started = monotonic()
         self.last_water_step = self.started
         self.reset_view()
-        pyglet.clock.schedule_interval(self.update_water, 1.0)
+        pyglet.clock.schedule(self.update_water)
         self.set_visible(True)
 
     def update_water(self, dt):
-        self.world.advance(1.0)
-        self.globe.update_water()
-        self.last_water_step = monotonic()
+        last_tick = self.world.water_cycle.time
+        self.world.advance(dt)
+        if last_tick != self.world.water_cycle.time:
+            self.globe.update_water()
+            self.last_water_step = monotonic()
 
     def reset_view(self):
-        self.scope = None
+        if self.scope:
+            self.end_scope()
         self.vent_target = None
         self.end_flight()
         self.longitude = 0.0
@@ -122,6 +131,8 @@ class Viewer(pyglet.window.Window):
         self.hint = ""
 
     def end_scope(self):
+        if self.scope.free:
+            self.toggle_micro_flight()
         target = self.scope.direction
         self.longitude = atan2(target.x, target.z)
         self.latitude = atan2(target.y, hypot(target.x, target.z))
@@ -129,11 +140,60 @@ class Viewer(pyglet.window.Window):
         self.scope = None
         self.zoom_target = None
 
+    def toggle_micro_flight(self):
+        self.scope.toggle_flight()
+        self.pressed.clear()
+        self.set_exclusive_mouse(self.scope.free)
+        if self.scope.free:
+            pyglet.clock.schedule(self.update_flight)
+        else:
+            pyglet.clock.unschedule(self.update_flight)
+
+    def draw_map(self, elapsed):
+        # Render the same camera and scene as the last non-microscope zoom.
+        scope = self.scope
+        width = min(220, self.width // 4)
+        height = round(width * self.height / self.width)
+        x, y = self.width - width - 18, self.height - height - 55
+        self.map_border.position = (x - 2, y - 2)
+        self.map_border.width, self.map_border.height = width + 4, height + 4
+        self.map_border.draw()
+        fw, fh = self.get_framebuffer_size()
+        rect = (round(x * fw / self.width), round(y * fh / self.height),
+                round(width * fw / self.width), round(height * fh / self.height))
+        self.gl.viewport = rect
+        self.gl.scissor = rect
+        self.gl.clear(0.012, 0.21, 0.30)
+        self.gl.enable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
+        frame = scope.origin, scope.east, scope.north
+        clearance = 0.06
+        tilt = radians(52) / (1 + clearance / 3)
+        backward = scope.origin * cos(tilt) - scope.north * sin(tilt)
+        eye = backward * clearance
+        view = Mat4.look_at(eye, Vec3(0, 0, 0), backward.cross(scope.east))
+        fov = 2 * degrees(atan(self.height * self.pixel_scale / 2))
+        projection = Mat4.perspective_projection(self.width / self.height, 0.0024, 0.72, fov)
+        light = (scope.origin - scope.east * 1.1 + scope.north * 0.85).normalize()
+        altitude = self.world.terrain.elevation_at(*scope.origin) + clearance * cos(tilt)
+        self.globe.draw(projection @ view, eye, light, frame, clearance, altitude, elapsed, False)
+        self.gl.disable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
+        self.gl.scissor = None
+        self.gl.viewport = (0, 0, fw, fh)
+        position = scope.east * scope.x_m + scope.north * scope.y_m + scope.origin * scope.height_m
+        loc = projection @ view @ pyglet.math.Vec4(*(position / 1000), 1)
+        pin_x = 0.5 + 0.5 * loc.x / loc.w if loc.w > 0 else 0.5
+        pin_y = 0.5 + 0.5 * loc.y / loc.w if loc.w > 0 else 1.0
+        self.map_pin.position = (x + width * max(0.025, min(0.975, pin_x)),
+                                 y + height * max(0.035, min(0.965, pin_y)))
+        self.map_pin.draw()
+
     def draw_scope(self):
         scope = self.scope
         self.globe.grain.use(location=0)
         fluid = self.world.vent_field.sample(scope.direction, scope.height_m)
-        self.micro_renderer.draw(scope, self.height / self.width, monotonic() - self.started, fluid)
+        elapsed = monotonic() - self.started
+        self.micro_renderer.draw(scope, self.height / self.width, elapsed, fluid)
+        self.draw_map(elapsed)
         self.header.y = self.height - self.header.height
         self.header.width = self.footer.width = self.width
         self.header.draw()
@@ -147,6 +207,19 @@ class Viewer(pyglet.window.Window):
         self.scale_text.position = (self.width - width - 72, self.height - 25, 0)
         self.scale_line.draw()
         self.scale_text.draw()
+        if scope.colony:
+            self.colony_panel.y = self.height - 130
+            self.colony_panel.draw()
+            feeders, hunters = scope.colony.counts()
+            self.feeder_count.text = f"Feeders  {feeders}"
+            self.hunter_count.text = f"Hunters  {hunters}"
+            self.feeder_count.position = (20, self.height - 66, 0)
+            self.hunter_count.position = (20, self.height - 89, 0)
+            self.events.text = f"Births  {scope.colony.births}    ·    Eaten  {scope.colony.meals}"
+            self.events.position = (20, self.height - 113, 0)
+            self.feeder_count.draw()
+            self.hunter_count.draw()
+            self.events.draw()
         water = scope.water_m()
         rain = self.world.water_cycle.at(scope.direction)[0]
         if fluid and fluid.temperature_c > AMBIENT_C + 0.01:
@@ -160,7 +233,10 @@ class Viewer(pyglet.window.Window):
             status += f"    ·    Rain  {rain:.1f} mm/h"
         self.readout.text = status
         self.readout.position = (self.width // 2, 41, 0)
-        self.controls.text = "Scroll to zoom   ·   Drag to pan   ·   Q/E to focus in water   ·   M or Esc to exit"
+        if scope.free:
+            self.controls.text = "Mouse look   ·   WASD move   ·   Q/E down/up   ·   Shift faster   ·   F exit flight"
+        else:
+            self.controls.text = "Scroll zoom   ·   Drag pan   ·   Q/E focus   ·   F free camera   ·   M or Esc exit"
         self.controls.position = (self.width // 2, 15, 0)
         for label in (self.title, self.readout, self.controls):
             label.draw()
@@ -178,7 +254,9 @@ class Viewer(pyglet.window.Window):
         pyglet.clock.unschedule(self.update_flight)
 
     def update_flight(self, dt):
-        if self.flight:
+        if self.scope and self.scope.free:
+            self.scope.move(self.pressed, dt)
+        elif self.flight:
             self.flight.move(self.pressed, dt)
 
     @property
@@ -350,6 +428,9 @@ class Viewer(pyglet.window.Window):
         return f"{latitude:+.2f}° lat    {longitude:+.2f}° lon    {height}"
 
     def on_mouse_motion(self, x, y, dx, dy):
+        if self.scope and self.scope.free:
+            self.scope.turn(dx, dy)
+            return
         if self.flight:
             self.flight.turn(dx, dy)
             return
@@ -373,7 +454,9 @@ class Viewer(pyglet.window.Window):
 
     def on_mouse_drag(self, x, y, dx, dy, buttons, modifiers):
         if self.scope:
-            if buttons & mouse.LEFT:
+            if self.scope.free:
+                self.scope.turn(dx, dy)
+            elif buttons & mouse.LEFT:
                 self.scope.pan(dx, dy, self.width)
             return
         if self.flight:
@@ -396,16 +479,18 @@ class Viewer(pyglet.window.Window):
             self.flight.adjust_speed(scroll_y)
             return
         self.hint = ""
-        self.vent_target = None
         if self.pointer != (x, y) or scroll_y < 0:
             self.zoom_target = None
         self.pointer = (x, y)
         if scroll_y > 0 and self.clearance <= 0.06 and not self.look_up:
             target = self.zoom_target if self.zoom_target is not None else self.pick(x, y)
+            if self.vent_target:
+                target = Vec3(*self.vent_target.direction)
             if target is not None:
                 self.start_scope(Microscope.MAX_WIDTH, target)
                 self.scope.zoom(scroll_y)
             return
+        self.vent_target = None
         new_clearance = max(0.06, min(5 * self.world.radius_km, self.clearance * 0.8**scroll_y))
         if new_clearance < self.clearance and not self.look_up:
             if self.zoom_target is None:
@@ -424,8 +509,12 @@ class Viewer(pyglet.window.Window):
         elif symbol == key.V:
             self.visit_vent()
         elif self.scope:
-            if symbol in (key.M, key.ESCAPE):
+            if symbol == key.F or (symbol == key.ESCAPE and self.scope.free):
+                self.toggle_micro_flight()
+            elif symbol in (key.M, key.ESCAPE):
                 self.end_scope()
+            elif self.scope.free:
+                self.pressed.add(symbol)
             elif symbol in (key.Q, key.E):
                 self.scope.focus(1 if symbol == key.E else -1)
         elif symbol == key.M:
@@ -444,9 +533,13 @@ class Viewer(pyglet.window.Window):
         self.pressed.discard(symbol)
 
     def on_deactivate(self):
+        if self.scope and self.scope.free:
+            self.toggle_micro_flight()
         self.end_flight()
 
     def on_close(self):
+        if self.scope and self.scope.free:
+            self.toggle_micro_flight()
         self.end_flight()
         pyglet.clock.unschedule(self.update_water)
         super().on_close()

@@ -52,7 +52,18 @@ Point at a location and keep scrolling in past the close-up view, or press **M**
 
 Scroll down to a field width of 10 µm and drag to pan. The scale bar shows the distance across the sample. Use **E** to raise the focal plane into water and **Q** to move it back toward the rock. Press **M** or **Esc** to return to the same location in the globe view.
 
-The microscope draws procedural mineral grains and suspended particles. It uses the selected surface location, local offsets in meters, and height above the bed as coordinates for future life. The world currently contains no cells.
+Press **F** in the microscope to fly in three dimensions. Look with the mouse, move with **WASD**, descend with **Q**, and rise with **E**. Hold **Shift** to move faster. Scroll to zoom. Press **F** or **Esc** to return to the overhead microscope view. The corner map shows the wider scene from the 60 m close-up camera. The yellow dot marks the current location. The raised blue rock marks vent chimneys.
+
+## Cells
+
+Press **V**, then **M** to inspect a colony at a vent mouth. The first visit starts 32 teal feeders and 4 coral hunters. The colony continues to evolve when you leave the microscope. Pressing **R** resets the camera. A depleted colony stays depleted.
+
+- **Type 1** feeders draw energy from the local vent plume. The available energy is shared among the feeders.
+- **Type 2** hunters pursue nearby feeders and gain energy when they catch and consume one. They digest each meal before hunting again.
+
+Both types spend energy to stay alive and move. A cell with enough energy can divide, paying a small cost and splitting its remaining energy between the two cells. Cells die when energy runs out. The counters show the colony's current population, cumulative births, and captures.
+
+Cell positions are measured in micrometers relative to the vent mouth. The model uses game energy units and advances in 0.1-second steps of viewer time, independently of the accelerated weather clock.
 
 ## Use the world in Python
 
@@ -67,6 +78,8 @@ print(world.water_cycle.at((0, 0, 1)))     # Rain in mm/h and retained water in 
 print(world.terrain.elevation_at(0, 0, 1))  # Elevation in km
 print(world.water_depth_km(0, 0, 1))       # Ocean depth or rainwater depth in km
 vent = world.vents[0]
+colony = world.colony_at(vent)
+print(colony.counts())                     # Feeders and hunters
 print(vent.source_depth_km, vent.heat_kw, vent.chemicals_g_s)
 print(world.vent_field.sample(vent.direction, vent.height_m))  # Fluid at the mouth
 print(world.gravity_at(0, 0, 3000))         # Acceleration vector in m/s²

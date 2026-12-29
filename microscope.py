@@ -1,10 +1,13 @@
 """A local, meter-based view of a selected patch of the world's surface."""
 
-from math import atan2, cos, floor, log10, sin
+from math import atan, atan2, cos, degrees, floor, log10, pi, sin
+import moderngl
+import numpy as np
 
-from pyglet.math import Vec3
+from pyglet.math import Mat4, Vec3
+from pyglet.window import key
 
-from vents import AMBIENT_C
+from vents import AMBIENT_C, MAX_VENTS
 
 
 def distance_label(meters):
@@ -29,6 +32,20 @@ class Microscope:
         self.north = self.origin.cross(self.east)
         self.width_m = width_m
         self.x_m = self.y_m = self.height_m = 0.0
+        self.free = False
+        self.yaw = 0.0
+        self.pitch = -pi / 2
+        self.vents = []
+        self.colony = None
+        self.colony_center = None
+        group, distance = world.vent_field.nearest(self.origin)
+        if distance < 200:
+            for vent in group:
+                offset = (Vec3(*vent.direction) - self.origin) * (world.radius_km * 1000)
+                self.vents.append((offset.dot(self.east), offset.dot(self.north), vent.height_m))
+            nearest = min(range(len(group)), key=lambda i: np.hypot(*self.vents[i][:2]))
+            self.colony = world.colony_at(group[nearest])
+            self.colony_center = Vec3(*self.vents[nearest])
 
     def direction_at(self, x_m, y_m):
         tangent = self.east * x_m + self.north * y_m
@@ -44,14 +61,67 @@ class Microscope:
     def zoom(self, steps):
         width = self.width_m * 0.55**steps
         self.width_m = max(self.MIN_WIDTH, min(width, self.MAX_WIDTH))
-        return width > self.MAX_WIDTH
+        return width > self.MAX_WIDTH and not self.free
 
     def pan(self, dx, dy, pixels):
-        self.x_m -= dx * self.width_m / pixels
-        self.y_m -= dy * self.width_m / pixels
+        self.translate(Vec3(-dx * self.width_m / pixels, -dy * self.width_m / pixels, 0))
 
     def focus(self, sign):
-        self.height_m = max(0, min(self.water_m(), self.height_m + sign * self.width_m * 0.1))
+        self.translate(Vec3(0, 0, sign * self.width_m * 0.1))
+
+    def turn(self, dx, dy):
+        self.yaw += dx * 0.003
+        self.pitch = max(-pi / 2, min(pi / 2, self.pitch + dy * 0.003))
+
+    def axes(self):
+        right = Vec3(cos(self.yaw), -sin(self.yaw), 0)
+        forward = Vec3(sin(self.yaw) * cos(self.pitch), cos(self.yaw) * cos(self.pitch), sin(self.pitch))
+        return forward, right, right.cross(forward)
+
+    def toggle_flight(self):
+        if self.free:
+            # Return the center of the view to a point ahead of the camera.
+            target = self.axes()[0] * self.width_m
+            self.pitch = -pi / 2
+            self.yaw = 0
+        else:
+            self.pitch = -0.65
+            target = -self.axes()[0] * self.width_m
+        self.free = not self.free
+        self.translate(target)
+
+    def translate(self, shift):
+        self.x_m = max(-60, min(60, self.x_m + shift.x))
+        self.y_m = max(-60, min(60, self.y_m + shift.y))
+        floor_height = 0.0
+        for x, y, height in self.vents:
+            base = 0.45 + height * 0.27
+            distance = np.hypot(self.x_m - x, self.y_m - y)
+            taper = max(0.0, min(1.0, (base - distance) / (base - 0.45)))
+            floor_height = max(floor_height, height * (1 - (1 - taper)**0.65))
+        if self.free:
+            floor_height += 0.2 * self.width_m
+        limit = self.water_m() if not self.free else max(self.water_m(), self.width_m * 2)
+        self.height_m = max(floor_height, min(limit, self.height_m + shift.z))
+
+    def move(self, keys, dt):
+        forward, right, _ = self.axes()
+        travel = forward * (int(key.W in keys) - int(key.S in keys))
+        travel += right * (int(key.D in keys) - int(key.A in keys))
+        travel += Vec3(0, 0, int(key.E in keys) - int(key.Q in keys))
+        if travel.length() == 0:
+            return
+        speed = self.width_m * (1.8 if key.LSHIFT in keys or key.RSHIFT in keys else 0.45)
+        shift = travel.normalize() * (speed * min(dt, 0.1))
+        self.translate(shift)
+
+    def projection(self, aspect):
+        # Render in field widths relative to the focus for precision at 10 µm.
+        forward, _, up = self.axes()
+        eye = Vec3(0, 0, 0 if self.free else 1)
+        view = Mat4.look_at(eye, eye + forward, up)
+        projection = Mat4.perspective_projection(1 / aspect, 0.001, 32, 2 * degrees(atan(aspect / 2)))
+        return projection @ view
 
     def scale_bar(self, pixels):
         maximum = self.width_m * 0.18
@@ -62,10 +132,54 @@ class Microscope:
 
 VERTEX_SHADER = """
 #version 330
-out vec2 uv;
+uniform mat4 projection_view;
+uniform vec2 offset_m;
+uniform float width_m;
+uniform float height_m;
+uniform bool free_cam;
+uniform sampler3D grain;
+uniform vec3 site;
+uniform int vent_count;
+uniform vec3 vents[10];
+in vec2 grid;
+out vec2 terrain_m;
+out float mineral_rock;
+out float depth;
+out vec3 mesh_point;
+
 void main() {
-    uv = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
-    gl_Position = vec4(uv, 0.0, 1.0);
+    vec2 delta = grid * width_m * 4.0;
+    if (free_cam) {
+        // Keep the nearby surface dense and extend the outer edge beyond the horizon.
+        delta *= 1.0 + 4.0 * grid * grid;
+    }
+    terrain_m = offset_m + delta;
+    float raised = 0.0;
+    mineral_rock = 0.0;
+    for (int i = 0; i < vent_count; ++i) {
+        vec3 vent = vents[i];
+        vec2 relative = terrain_m - vent.xy;
+        float distance = length(relative);
+        float base = 0.45 + vent.z * 0.27;
+        float taper = clamp((base - distance) / (base - 0.45), 0.0, 1.0);
+        float height = vent.z * (1.0 - pow(1.0 - taper, 0.65));
+        float rim = smoothstep(0.08, 0.35, distance) * (1.0 - smoothstep(0.35, 0.52, distance));
+        height += rim * (0.19 + 0.08 * sin(9.0 * atan(relative.y, relative.x)));
+        raised = max(raised, height);
+        mineral_rock = max(mineral_rock, 1.0 - smoothstep(base, base + 0.2, distance));
+    }
+    float relief = 0.0;
+    for (int i = 0; i < 9; ++i) {
+        float scale = 0.3 * pow(0.2, float(i));
+        float period = scale / width_m;
+        if (period > 0.01 && period < 2.0) {
+            float n = textureLod(grain, site + vec3(terrain_m / (64.0 * scale), 0.0), 0.0).r;
+            relief += (n - 0.5) * period * mix(0.20, 0.45, mineral_rock);
+        }
+    }
+    mesh_point = vec3(delta / width_m, (raised - height_m) / width_m + relief);
+    depth = length(mesh_point - vec3(0, 0, free_cam ? 0.0 : 1.0));
+    gl_Position = projection_view * vec4(mesh_point, 1.0);
 }
 """
 
@@ -73,16 +187,16 @@ void main() {
 FRAGMENT_SHADER = """
 #version 330
 uniform sampler3D grain;
-uniform vec2 offset_m;
 uniform vec3 site;
 uniform float width_m;
-uniform float aspect;
 uniform float water_m;
-uniform float height_m;
 uniform float rain;
 uniform float plume;
 uniform float time;
-in vec2 uv;
+in vec2 terrain_m;
+in float mineral_rock;
+in float depth;
+in vec3 mesh_point;
 out vec4 color;
 
 // Each scale is fixed in the local coordinate system, even while zooming.
@@ -116,8 +230,8 @@ vec3 mineral(vec2 p, float size, float salt) {
 }
 
 void main() {
-    vec2 p = offset_m + uv * width_m * 0.5 * vec2(1, aspect);
-    float pixel = width_m * fwidth(uv.x) * 0.5;
+    vec2 p = terrain_m;
+    float pixel = max(length(dFdx(p)), length(dFdy(p)));
     vec3 rock = vec3(0.48, 0.215, 0.12);
     // Follow the rock from broad fractures down to submicron mineral grains.
     for (int i = 0; i < 11; ++i) {
@@ -135,26 +249,31 @@ void main() {
     vec3 dust = texture(grain, site + vec3(p * 14000.0, 0)).rgb - 0.5;
     vec3 crystal = texture(grain, site + vec3(p * 220000.0, 0)).rgb - 0.5;
     rock *= 1.0 + 0.5 * rough.x + 0.35 * flecks.y + 0.24 * dust.z + 0.18 * crystal.x;
+    vec3 normal = normalize(cross(dFdx(mesh_point), dFdy(mesh_point)));
+    normal = normalize(mix(normal, vec3(0, 0, 1), 0.38));
+    float light = 0.46 + 0.68 * max(0.0, dot(normal, normalize(vec3(-0.65, 0.4, 0.72))));
+    rock = mix(rock, vec3(0.14, 0.25, 0.33) + 0.35 * rock.bgr, mineral_rock);
+    rock += mineral_rock * vec3(0.75, 0.4, 0.06) * smoothstep(0.20, 0.40, dust.r + crystal.g);
+    rock *= light;
     float wetness = smoothstep(0.0, 0.003, water_m);
     if (water_m > 0.0) {
-        float haze = 1.0 - exp(-height_m / max(0.000001, width_m * 0.24));
+        float haze = 1.0 - exp(-0.22 * max(0.0, depth - 1.0));
         vec3 water = vec3(0.018, 0.22, 0.27) + 0.09 * rough;
         vec3 floor_color = rock * vec3(0.51, 0.75, 0.84) + vec3(0.025, 0.13, 0.16);
-        rock = mix(rock, floor_color, wetness);
+        rock = mix(rock, floor_color, wetness * (1.0 - mineral_rock));
         rock = mix(rock, water, haze);
         float ripple = texture(grain, site + vec3(p * 0.8, time * 0.1)).g - 0.5;
         float glint = pow(max(0.0, 1.0 - abs(ripple + 0.6 * flecks.y) * 8.0), 3.0);
         rock += vec3(0.05, 0.12, 0.14) * glint * wetness * (1.0 - haze);
         // Suspended mineral specks at the current focal height.
-        vec3 sediment = texture(grain, site + vec3(p * 3000.0, height_m * 3000.0)).rgb;
+        vec3 sediment = texture(grain, site + vec3(p * 3000.0, depth * 0.02)).rgb;
         sediment += 0.35 * crystal;
         rock += vec3(0.5, 0.53, 0.42) * smoothstep(0.78, 0.95, sediment.r) * haze;
         if (plume > 0.0) {
             vec3 current = texture(grain, site + vec3(p / width_m * 0.18, time * 0.07)).rgb;
-            rock = mix(rock, vec3(0.13, 0.13, 0.12) + 0.18 * current, 0.85 * plume);
-            rock += vec3(0.65, 0.40, 0.16) * plume * smoothstep(0.73, 0.9, current.r);
+            rock += vec3(0.30, 0.16, 0.05) * plume * smoothstep(0.73, 0.9, current.r);
         }
-        if (rain > 0.0 && water_m - height_m < 0.02) {
+        if (rain > 0.0 && water_m < 0.02) {
             vec2 tile = p * 4.0;
             vec3 seed = textureLod(grain, (vec3(floor(tile), 0) + 0.5) / 64.0, 0.0).rgb;
             float phase = fract(time + seed.z);
@@ -168,22 +287,110 @@ void main() {
 """
 
 
+CELL_VERTEX = """
+#version 330
+uniform mat4 projection_view;
+uniform float pixels;
+in vec3 center;
+in float radius;
+in float kind;
+in float energy;
+out float species;
+out float reserve;
+void main() {
+    gl_Position = projection_view * vec4(center, 1.0);
+    gl_PointSize = clamp(2.0 * pixels * radius / max(0.001, gl_Position.w), 1.0, 1024.0);
+    species = kind;
+    reserve = energy;
+}
+"""
+
+CELL_FRAGMENT = """
+#version 330
+in float species;
+in float reserve;
+out vec4 color;
+void main() {
+    vec2 p = gl_PointCoord * 2.0 - 1.0;
+    float r = length(p);
+    if (r > 1.0) discard;
+    float z = sqrt(1.0 - r * r);
+    vec3 normal = vec3(p, z);
+    vec3 tint = species < 1.5 ? vec3(0.12, 0.98, 0.71) : vec3(1.0, 0.32, 0.22);
+    float glow = pow(1.0 - z, 2.0);
+    float shading = 0.54 + 0.45 * max(0.0, dot(normal, normalize(vec3(-0.5, -0.4, 1.0))));
+    vec3 cell = tint * shading * (0.72 + 0.28 * reserve);
+    cell *= 1.0 - 0.46 * (1.0 - smoothstep(0.23, 0.31, length(p - vec2(0.13, 0.1))));
+    float membrane = smoothstep(0.78, 0.94, r);
+    cell += 0.25 * glow + 0.72 * pow(max(0, dot(normal, normalize(vec3(-0.46, -0.4, 0.8)))), 36.0);
+    cell += tint * (0.18 + 0.32 * reserve) * membrane;
+    if (species > 1.5) cell *= 1.0 - 0.36 * smoothstep(0.2, 0.7, sin(20.0 * r));
+    color = vec4(cell, 1.0);
+}
+"""
+
+
 class MicroscopeRenderer:
     def __init__(self, context):
+        self.context = context
         self.program = context.program(vertex_shader=VERTEX_SHADER, fragment_shader=FRAGMENT_SHADER)
         self.program["grain"].value = 0
-        self.screen = context.vertex_array(self.program, [])
+        n = 321
+        axis = np.linspace(-1, 1, n, dtype="f4")
+        coords = np.stack(np.meshgrid(axis, axis), axis=-1)
+        left = np.arange(n * n, dtype="u4").reshape(n, n)[:-1, :-1]
+        indices = np.stack((left, left + 1, left + n, left + 1, left + 1 + n, left + n), axis=-1)
+        self.surface = context.vertex_array(
+            self.program, [(context.buffer(coords.tobytes()), "2f", "grid")],
+            context.buffer(indices.tobytes()),
+        )
+        self.cell_program = context.program(vertex_shader=CELL_VERTEX, fragment_shader=CELL_FRAGMENT)
+        self.cell_data = context.buffer(reserve=6 * 4)
+        self.spheres = context.vertex_array(
+            self.cell_program, [(self.cell_data, "3f 1f 1f 1f", "center", "radius", "kind", "energy")]
+        )
+
+    def draw_cells(self, scope, matrix):
+        if not scope.colony or not scope.colony.cells:
+            return
+        offset = Vec3(scope.x_m, scope.y_m, scope.height_m)
+        origin = np.array(scope.colony_center - offset)
+        data = []
+        for cell in scope.colony.cells:
+            center = (origin + cell.position_um * 1e-6) / scope.width_m
+            radius = cell.radius_um * 1e-6 / scope.width_m
+            data.append((*center, radius, cell.kind, min(1.0, cell.energy / 20)))
+        payload = np.asarray(data, dtype="f4").tobytes()
+        if self.cell_data.size < len(payload):
+            self.cell_data.orphan(len(payload))
+        self.cell_data.write(payload)
+        self.cell_program["projection_view"].value = tuple(matrix)
+        self.cell_program["pixels"].value = self.context.viewport[2]
+        self.context.enable(moderngl.PROGRAM_POINT_SIZE)
+        self.spheres.render(moderngl.POINTS, vertices=len(data))
+        self.context.disable(moderngl.PROGRAM_POINT_SIZE)
 
     def draw(self, scope, aspect, time, fluid):
         water = scope.water_m()
-        scope.height_m = min(water, scope.height_m)
+        if not scope.free:
+            scope.height_m = min(water, scope.height_m)
+        self.context.clear(*(0.023, 0.16, 0.20) if water else (0.16, 0.14, 0.13))
+        self.context.enable(moderngl.DEPTH_TEST)
+        matrix = scope.projection(aspect)
+        self.program["projection_view"].value = tuple(matrix)
+        self.program["free_cam"].value = scope.free
+        self.program["vent_count"].value = len(scope.vents)
+        vents = np.zeros((MAX_VENTS, 3), dtype="f4")
+        vents[:len(scope.vents)] = np.asarray(scope.vents).reshape(-1, 3)
+        self.program["vents"].write(vents.tobytes())
         self.program["offset_m"].value = (scope.x_m, scope.y_m)
         self.program["site"].value = tuple(scope.origin * 7.43)
         self.program["width_m"].value = scope.width_m
-        self.program["aspect"].value = aspect
         self.program["water_m"].value = water
         self.program["height_m"].value = scope.height_m
         self.program["rain"].value = scope.world.water_cycle.at(scope.direction)[0]
         self.program["plume"].value = min(1.0, (fluid.temperature_c - AMBIENT_C) / 300) if fluid else 0
         self.program["time"].value = time
-        self.screen.render(vertices=3)
+        self.surface.render()
+        self.draw_cells(scope, matrix)
+        self.context.disable(moderngl.DEPTH_TEST)

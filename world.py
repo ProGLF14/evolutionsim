@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from math import hypot, isfinite
 
+from cells import Colony
 from hydrology import WaterCycle
 from terrain import Terrain
 from vents import VentField
@@ -64,8 +65,20 @@ class World:
     def vents(self):
         return tuple(vent for group in self.vent_field.groups for vent in group)
 
+    @cached_property
+    def colonies(self):
+        return {}
+
+    def colony_at(self, vent):
+        if vent not in self.colonies:
+            seed = [self.seed, int(vent.source_depth_km * 1_000_000)]
+            self.colonies[vent] = Colony(vent, seed)
+        return self.colonies[vent]
+
     def advance(self, seconds):
         self.water_cycle.advance(seconds)
+        for colony in self.colonies.values():
+            colony.advance(seconds)
 
     @property
     def sea_level_km(self):
