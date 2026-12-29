@@ -11,6 +11,7 @@ from pyglet.window import key, mouse
 from flight import Flight, LOCAL_RANGE_KM
 from microscope import Microscope, MicroscopeRenderer, distance_label
 from render import Globe
+from vents import AMBIENT_C
 from world import EARTH_GRAVITY, World
 
 
@@ -24,6 +25,7 @@ class Viewer(pyglet.window.Window):
         self.globe = Globe(self.gl, world)
         self.micro_renderer = MicroscopeRenderer(self.gl)
         self.scope = None
+        self.vent_target = None
         self.scale_line = pyglet.shapes.Rectangle(0, 0, 1, 3, color=(240, 245, 250))
         self.scale_text = pyglet.text.Label("", font_size=10, anchor_x="center")
         self.title = pyglet.text.Label("Rocky world", font_size=15, weight="bold")
@@ -56,6 +58,7 @@ class Viewer(pyglet.window.Window):
 
     def reset_view(self):
         self.scope = None
+        self.vent_target = None
         self.end_flight()
         self.longitude = 0.0
         self.latitude = 0.22
@@ -73,8 +76,30 @@ class Viewer(pyglet.window.Window):
         self.hint = ""
         self.look_up = False
         self.zoom_target = None
+        self.vent_target = None
         self.set_exclusive_mouse(True)
         pyglet.clock.schedule(self.update_flight)
+
+    def visit_vent(self):
+        if self.scope:
+            self.end_scope()
+        if self.flight:
+            self.end_flight()
+        group, distance = self.world.vent_field.nearest(self.camera()[-1][0])
+        if not group:
+            self.hint = "No underwater vent fields"
+            return
+        if distance < 1:
+            groups = self.world.vent_field.groups
+            group = groups[(groups.index(group) + 1) % len(groups)]
+        self.vent_target = group[0]
+        x, y, z = self.vent_target.direction
+        self.longitude = atan2(x, z)
+        self.latitude = atan2(y, hypot(x, z))
+        self.clearance = 0.06
+        self.zoom_target = None
+        self.look_up = False
+        self.hint = ""
 
     def start_scope(self, width_m, target=None):
         if self.flight:
@@ -82,11 +107,16 @@ class Viewer(pyglet.window.Window):
             if target is None:
                 target = self.flight.frame[0]
             self.end_flight()
+        elif self.vent_target:
+            target = Vec3(*self.vent_target.direction)
         elif target is None:
             target = self.pick(*self.pointer) if self.pointer else None
             if target is None:
                 target = self.camera()[-1][0]
         self.scope = Microscope(self.world, target, width_m)
+        if self.vent_target:
+            self.scope.height_m = self.vent_target.height_m
+            self.vent_target = None
         self.look_up = False
         self.zoom_target = None
         self.hint = ""
@@ -102,7 +132,8 @@ class Viewer(pyglet.window.Window):
     def draw_scope(self):
         scope = self.scope
         self.globe.grain.use(location=0)
-        self.micro_renderer.draw(scope, self.height / self.width, monotonic() - self.started)
+        fluid = self.world.vent_field.sample(scope.direction, scope.height_m)
+        self.micro_renderer.draw(scope, self.height / self.width, monotonic() - self.started, fluid)
         self.header.y = self.height - self.header.height
         self.header.width = self.footer.width = self.width
         self.header.draw()
@@ -118,11 +149,14 @@ class Viewer(pyglet.window.Window):
         self.scale_text.draw()
         water = scope.water_m()
         rain = self.world.water_cycle.at(scope.direction)[0]
-        if water > 0:
+        if fluid and fluid.temperature_c > AMBIENT_C + 0.01:
+            status = (f"{fluid.temperature_c:.1f} °C   ·   Sulfide {fluid.sulfide_mg_l:.1f}"
+                      f"   ·   Iron {fluid.iron_mg_l:.1f}   ·   Silica {fluid.silica_mg_l:.1f} mg/L")
+        elif water > 0:
             status = f"Water  {distance_label(water)}    ·    Focus  {distance_label(scope.height_m)} above rock"
         else:
             status = "Dry rock"
-        if rain > 0.05:
+        if rain > 0.05 and not fluid:
             status += f"    ·    Rain  {rain:.1f} mm/h"
         self.readout.text = status
         self.readout.position = (self.width // 2, 41, 0)
@@ -235,21 +269,29 @@ class Viewer(pyglet.window.Window):
             title = f"Altitude   {eye_height * 1000:,.0f} m"
         if title != self.title.text:
             self.title.text = title
-        if self.flight:
+        if self.vent_target:
+            controls = "M inspect outlet   ·   V next field   ·   F free camera   ·   R reset"
+        elif self.flight:
             controls = "Mouse to look   ·   WASD to move   ·   Q/E down/up   ·   M microscope   ·   F or Esc to exit"
         elif eye_height < 0:
             controls = "Hold right mouse to look up   ·   F free camera   ·   M microscope   ·   R reset"
         elif self.clearance <= LOCAL_RANGE_KM:
             controls = "Drag to rotate   ·   Scroll to zoom   ·   F free camera   ·   M microscope   ·   R reset"
         else:
-            controls = "Drag to rotate   ·   Scroll to zoom or dive   ·   M microscope   ·   R reset"
+            controls = "Drag to rotate   ·   Scroll to zoom   ·   V visit vents   ·   M microscope   ·   R reset"
         if self.controls.text != controls:
             self.controls.text = controls
         self.title.position = (20, self.height - 27, 0)
         self.stats.position = (self.width - self.stats.content_width - 20, self.height - 25, 0)
         self.readout.position = (self.width // 2, 41, 0)
         self.controls.position = (self.width // 2, 15, 0)
-        if self.flight:
+        if self.vent_target:
+            vent = self.vent_target
+            group, _ = self.world.vent_field.nearest(vent.direction)
+            readout = (f"{len(group)} vents   ·   Source {vent.source_depth_km:,.0f} km deep"
+                       f"   ·   {vent.fluid.temperature_c:.0f} °C   ·   {vent.flow_l_s:.1f} L/s"
+                       f"   ·   {vent.heat_kw / 1000:.1f} MW")
+        elif self.flight:
             readout = (f"Free camera    ·    {self.flight.clearance * 1000:,.0f} m above rock"
                        f"    ·    Scroll for speed  {self.flight.speed * 1000:,.0f} m/s")
         else:
@@ -340,6 +382,7 @@ class Viewer(pyglet.window.Window):
         self.pointer = (x, y)
         self.zoom_target = None
         if buttons & mouse.LEFT:
+            self.vent_target = None
             speed = self.clearance / self.world.radius_km * self.pixel_scale
             self.longitude -= dx * speed / max(0.05, cos(self.latitude))
             self.latitude = max(-pi / 2, min(pi / 2, self.latitude - dy * speed))
@@ -353,6 +396,7 @@ class Viewer(pyglet.window.Window):
             self.flight.adjust_speed(scroll_y)
             return
         self.hint = ""
+        self.vent_target = None
         if self.pointer != (x, y) or scroll_y < 0:
             self.zoom_target = None
         self.pointer = (x, y)
@@ -377,6 +421,8 @@ class Viewer(pyglet.window.Window):
     def on_key_press(self, symbol, modifiers):
         if symbol == key.R:
             self.reset_view()
+        elif symbol == key.V:
+            self.visit_vent()
         elif self.scope:
             if symbol in (key.M, key.ESCAPE):
                 self.end_scope()

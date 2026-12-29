@@ -38,6 +38,14 @@ Zoom to within 40 km of the ground or seabed, then press **F**. The camera can f
 - Scroll to adjust the flight speed. Hold **Shift** for four times the displayed speed.
 - Press **F** or **Esc** to return to the globe view at your current location. Press **R** to reset the view.
 
+## Hydrothermal vents
+
+Press **V** to visit the nearest underwater vent field. Press **V** again to move to the next field. The readout shows the number of outlets and the selected vent's source depth, temperature, flow in liters per second, and heat output in megawatts. Press **F** to fly around the chimneys or **M** to inspect the hot fluid at the outlet.
+
+The simulation places heat sources in the lower mantle, between the base of the upper mantle and the top of the core. On the default world these boundaries are 750 and 1,800 km below the reference radius. The probability of a source rises linearly toward the core. A conduit connects each source to a submerged outlet on the seabed. Each field has at most ten outlets. The separation between fields prevents any 100-yard-radius circle from containing more than ten.
+
+Each vent continuously releases heat and fluid containing sulfide, iron, and silica. The local mixing model spreads the plume as it rises and dilutes the dissolved chemicals and heat with distance. The microscope reports temperature in °C and concentrations in mg/L at its focal point. The source depths and flow rates are simulation parameters.
+
 ## Microscope
 
 Point at a location and keep scrolling in past the close-up view, or press **M** to jump directly to a 1 mm field of view. In free camera mode, **M** selects the rock under the center of the view, or the ground below you when looking away from the surface.
@@ -58,6 +66,9 @@ world.advance(1)                          # One second of viewing, 15 simulated 
 print(world.water_cycle.at((0, 0, 1)))     # Rain in mm/h and retained water in mm
 print(world.terrain.elevation_at(0, 0, 1))  # Elevation in km
 print(world.water_depth_km(0, 0, 1))       # Ocean depth or rainwater depth in km
+vent = world.vents[0]
+print(vent.source_depth_km, vent.heat_kw, vent.chemicals_g_s)
+print(world.vent_field.sample(vent.direction, vent.height_m))  # Fluid at the mouth
 print(world.gravity_at(0, 0, 3000))         # Acceleration vector in m/s²
 print(world.layer_at_depth(120).name)  # Lower crust
 print(world.layer_at(0, 0, 0).name)    # Lower core

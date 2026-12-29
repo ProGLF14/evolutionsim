@@ -6,6 +6,7 @@ from math import hypot, isfinite
 
 from hydrology import WaterCycle
 from terrain import Terrain
+from vents import VentField
 
 
 # Standard gravity in m/s², https://physics.nist.gov/cgi-bin/cuu/Value?gn
@@ -54,6 +55,14 @@ class World:
     @cached_property
     def water_cycle(self) -> WaterCycle:
         return WaterCycle(self.terrain, self.radius_km)
+
+    @cached_property
+    def vent_field(self) -> VentField:
+        return VentField(self)
+
+    @property
+    def vents(self):
+        return tuple(vent for group in self.vent_field.groups for vent in group)
 
     def advance(self, seconds):
         self.water_cycle.advance(seconds)

@@ -5,6 +5,7 @@ import numpy as np
 
 from flight import LOCAL_RANGE_KM
 from terrain import ROCK_DETAIL
+from vent_render import VentRenderer
 from weather import RAY_VERTEX_SHADER, SURFACE_MAP, Weather
 
 SKY_FRAGMENT_SHADER = """
@@ -245,6 +246,7 @@ class Globe:
         self.context = context
         self.world = world
         self.weather = Weather(context, world.radius_km)
+        self.vent_renderer = VentRenderer(context, world)
         self.sky_program = context.program(vertex_shader=RAY_VERTEX_SHADER,
                                            fragment_shader=SKY_FRAGMENT_SHADER)
         self.sky = context.vertex_array(self.sky_program, [])
@@ -323,6 +325,8 @@ class Globe:
         if not looking_up:
             program["water"].value = False
             surface.render()
+            if program is self.local_program:
+                self.vent_renderer.draw(projection_view, frame, ground, light, time)
         if eye_height < 0 and (looking_up or flight):
             program["water"].value = True
             self.context.cull_face = "front"

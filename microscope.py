@@ -4,6 +4,8 @@ from math import atan2, cos, floor, log10, sin
 
 from pyglet.math import Vec3
 
+from vents import AMBIENT_C
+
 
 def distance_label(meters):
     if meters >= 1:
@@ -78,6 +80,7 @@ uniform float aspect;
 uniform float water_m;
 uniform float height_m;
 uniform float rain;
+uniform float plume;
 uniform float time;
 in vec2 uv;
 out vec4 color;
@@ -146,6 +149,11 @@ void main() {
         vec3 sediment = texture(grain, site + vec3(p * 3000.0, height_m * 3000.0)).rgb;
         sediment += 0.35 * crystal;
         rock += vec3(0.5, 0.53, 0.42) * smoothstep(0.78, 0.95, sediment.r) * haze;
+        if (plume > 0.0) {
+            vec3 current = texture(grain, site + vec3(p / width_m * 0.18, time * 0.07)).rgb;
+            rock = mix(rock, vec3(0.13, 0.13, 0.12) + 0.18 * current, 0.85 * plume);
+            rock += vec3(0.65, 0.40, 0.16) * plume * smoothstep(0.73, 0.9, current.r);
+        }
         if (rain > 0.0 && water_m - height_m < 0.02) {
             vec2 tile = p * 4.0;
             vec3 seed = textureLod(grain, (vec3(floor(tile), 0) + 0.5) / 64.0, 0.0).rgb;
@@ -166,7 +174,7 @@ class MicroscopeRenderer:
         self.program["grain"].value = 0
         self.screen = context.vertex_array(self.program, [])
 
-    def draw(self, scope, aspect, time):
+    def draw(self, scope, aspect, time, fluid):
         water = scope.water_m()
         scope.height_m = min(water, scope.height_m)
         self.program["offset_m"].value = (scope.x_m, scope.y_m)
@@ -176,5 +184,6 @@ class MicroscopeRenderer:
         self.program["water_m"].value = water
         self.program["height_m"].value = scope.height_m
         self.program["rain"].value = scope.world.water_cycle.at(scope.direction)[0]
+        self.program["plume"].value = min(1.0, (fluid.temperature_c - AMBIENT_C) / 300) if fluid else 0
         self.program["time"].value = time
         self.screen.render(vertices=3)
