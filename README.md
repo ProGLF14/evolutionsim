@@ -30,7 +30,7 @@ The bottom readout shows the coordinates and ground elevation or total water dep
 
 ## Timeline and evolution
 
-Use the buttons along the bottom or keys **1–7** for **1×, 2×, 4×, 8×, 50×, 100×, and 1000×**. Press **P** or the pause button to pause and resume. The clock shows elapsed simulation time. Camera movement uses real time. Press **R** to reset the view without restarting the simulation.
+Use the buttons along the bottom or keys **1–6** for **1×, 2×, 4×, 8×, 50×, and 100×**. Press **P** or the pause button to pause and resume. The clock shows elapsed simulation time. Camera movement uses real time. Press **R** to reset the view without restarting the simulation.
 
 Press **C** or click the stage at the right end of the timeline to follow a colony's largest living descendant. If you start from orbit, the viewer selects the nearest vent. You can also select a vent with **V** first. Drag to orbit the creature, scroll to zoom, and use **Esc** to return. The thin line above the controls tracks body length on a logarithmic scale.
 
