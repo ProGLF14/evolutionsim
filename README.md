@@ -63,6 +63,10 @@ Press **V**, then **M** to inspect a colony at a vent mouth. The first visit sta
 
 Both types spend energy to stay alive and move. A cell with enough energy can divide, paying a small cost and splitting its remaining energy between the two cells. Cells die when energy runs out. The counters show the colony's current population, cumulative births, and captures.
 
+Each daughter inherits its parent's type, radius, speed, upkeep, and energy efficiency. One of the four numerical traits changes by 1–3% relative to the parent. The model keeps each trait within 30% of its founder value. Size affects capture distance, speed affects movement, upkeep affects survival, and efficiency affects the energy gained from a vent or a meal.
+
+The microscope shows the latest offspring's generation and the change from its parent. Founders are generation zero. Each daughter is one generation beyond its parent.
+
 Cell positions are measured in micrometers relative to the vent mouth. The model uses game energy units and advances in 0.1-second steps of viewer time, independently of the accelerated weather clock.
 
 ## Use the world in Python

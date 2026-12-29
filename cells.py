@@ -3,19 +3,43 @@
 Positions are local east, north and up in micrometers. Energies are game units.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 
 FEEDER = 1
 HUNTER = 2
-RADII_UM = {FEEDER: 6.0, HUNTER: 10.0}
 STEP = 0.1
 UPKEEP = 0.24
 MOVE_COST = 0.001
 DIVISION_COST = 1.5
 DIVISION_ENERGY = {FEEDER: 28.0, HUNTER: 32.0}
+
+
+@dataclass(frozen=True)
+class Traits:
+    radius_um: float
+    speed_um_s: float
+    upkeep: float
+    efficiency: float
+
+    def inherit(self, baseline, rng):
+        """Copy the parent, changing one trait by 1–3% of its inherited value."""
+        name = rng.choice(("radius_um", "speed_um_s", "upkeep", "efficiency"))
+        value = getattr(self, name)
+        original = getattr(baseline, name)
+        delta = value * rng.uniform(0.01, 0.03)
+        proposed = value + delta * rng.choice((-1, 1))
+        if not 0.7 * original <= proposed <= 1.3 * original:
+            proposed = 2 * value - proposed
+        return replace(self, **{name: proposed}), name, 100 * (proposed / value - 1)
+
+
+FOUNDERS = {
+    FEEDER: Traits(6.0, 12.0, UPKEEP, 0.93),
+    HUNTER: Traits(10.0, 22.0, UPKEEP, 0.33),
+}
 
 
 @dataclass
@@ -26,10 +50,16 @@ class Cell:
     energy: float
     age: float = 0
     digesting: float = 0
+    traits: Traits | None = None
+    generation: int = 0
+
+    def __post_init__(self):
+        if self.traits is None:
+            self.traits = FOUNDERS[self.kind]
 
     @property
     def radius_um(self):
-        return RADII_UM[self.kind]
+        return self.traits.radius_um
 
 
 class Colony:
@@ -38,6 +68,7 @@ class Colony:
         self.rng = np.random.default_rng(seed)
         self.cells = []
         self.births = self.meals = self.starved = 0
+        self.last_mutation = None
         self.elapsed = 0.0
         for kind, count in ((FEEDER, 32), (HUNTER, 4)):
             for _ in range(count):
@@ -63,10 +94,10 @@ class Colony:
         for cell in feeders:
             p = cell.position_um
             exposure = self.vent.plume_strength(np.hypot(*p[:2]) * 1e-6, p[2] * 1e-6)
-            cell.energy += STEP * 0.93 * supply * exposure * share
+            cell.energy += STEP * cell.traits.efficiency * supply * exposure * share
             drift = self.rng.normal(size=3)
             cell.velocity = 0.94 * cell.velocity + 2.4 * drift - 0.002 * p
-            self.move(cell, 12.0)
+            self.move(cell)
 
         for hunter in hunters:
             hunter.digesting = max(0, hunter.digesting - STEP)
@@ -78,16 +109,16 @@ class Colony:
                 index = None
             if index is not None and distances[index] <= 130:
                 hunter.velocity = offsets[index]
-                self.move(hunter, 22.0)
+                self.move(hunter)
                 prey = feeders[index]
                 if np.linalg.norm(prey.position_um - hunter.position_um) <= prey.radius_um + hunter.radius_um:
-                    hunter.energy += max(0, prey.energy) * 0.33
+                    hunter.energy += max(0, prey.energy) * hunter.traits.efficiency
                     hunter.digesting = 12.0
                     feeders.pop(index)
                     self.meals += 1
             else:
                 hunter.velocity = 0.95 * hunter.velocity + self.rng.normal(size=3)
-                self.move(hunter, 8.0)
+                self.move(hunter, wandering=True)
 
         self.cells = []
         for cell in feeders + hunters:
@@ -96,18 +127,27 @@ class Colony:
                 continue
             self.cells.append(cell)
             if cell.energy >= DIVISION_ENERGY[cell.kind] and cell.age >= 8:
-                cell.energy = (cell.energy - DIVISION_COST) / 2
-                cell.age = 0
-                shift = self.rng.normal(size=3)
-                shift *= cell.radius_um / np.linalg.norm(shift)
-                cell.position_um -= shift
-                child = Cell(cell.kind, cell.position_um + 2 * shift, -cell.velocity, cell.energy)
-                cell.position_um[2] = max(cell.radius_um, cell.position_um[2])
-                child.position_um[2] = max(child.radius_um, child.position_um[2])
-                self.cells.append(child)
+                self.cells.append(self.divide(cell))
                 self.births += 1
 
-    def move(self, cell, max_speed):
+    def divide(self, parent):
+        parent.energy = (parent.energy - DIVISION_COST) / 2
+        parent.age = 0
+        traits, name, change = parent.traits.inherit(FOUNDERS[parent.kind], self.rng)
+        shift = self.rng.normal(size=3)
+        shift *= (parent.radius_um + traits.radius_um) / (2 * np.linalg.norm(shift))
+        parent.position_um -= shift
+        child = Cell(parent.kind, parent.position_um + 2 * shift, -parent.velocity,
+                     parent.energy, traits=traits, generation=parent.generation + 1)
+        parent.position_um[2] = max(parent.radius_um, parent.position_um[2])
+        child.position_um[2] = max(child.radius_um, child.position_um[2])
+        self.last_mutation = (child.kind, child.generation, name, change)
+        return child
+
+    def move(self, cell, wandering=False):
+        max_speed = cell.traits.speed_um_s
+        if wandering:
+            max_speed *= 8 / FOUNDERS[HUNTER].speed_um_s
         speed = np.linalg.norm(cell.velocity)
         if speed > max_speed:
             cell.velocity *= max_speed / speed
@@ -116,7 +156,7 @@ class Colony:
         if cell.position_um[2] < cell.radius_um:
             cell.position_um[2] = cell.radius_um
             cell.velocity[2] = abs(cell.velocity[2])
-        cell.energy -= STEP * UPKEEP + MOVE_COST * np.linalg.norm(delta)
+        cell.energy -= STEP * cell.traits.upkeep + MOVE_COST * np.linalg.norm(delta)
         cell.age += STEP
 
     def counts(self):

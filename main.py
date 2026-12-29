@@ -8,6 +8,7 @@ import pyglet
 from pyglet.math import Mat4, Vec3
 from pyglet.window import key, mouse
 
+from cells import FEEDER
 from flight import Flight, LOCAL_RANGE_KM
 from microscope import Microscope, MicroscopeRenderer, distance_label
 from render import Globe
@@ -33,6 +34,7 @@ class Viewer(pyglet.window.Window):
         self.feeder_count = pyglet.text.Label("", font_size=11, color=(70, 239, 185, 255))
         self.hunter_count = pyglet.text.Label("", font_size=11, color=(255, 130, 105, 255))
         self.events = pyglet.text.Label("", font_size=10, color=(225, 235, 245, 255))
+        self.mutation = pyglet.text.Label("", font_size=10, color=(225, 235, 245, 255))
         self.colony_panel = pyglet.shapes.Rectangle(10, 0, 174, 79, color=(10, 22, 35, 200))
         self.title = pyglet.text.Label("Rocky world", font_size=15, weight="bold")
         self.stats = pyglet.text.Label(
@@ -208,7 +210,17 @@ class Viewer(pyglet.window.Window):
         self.scale_line.draw()
         self.scale_text.draw()
         if scope.colony:
-            self.colony_panel.y = self.height - 130
+            mutation = scope.colony.last_mutation
+            if mutation:
+                kind, generation, name, change = mutation
+                species = "Feeder" if kind == FEEDER else "Hunter"
+                trait = {"radius_um": "Size", "speed_um_s": "Speed",
+                         "upkeep": "Upkeep", "efficiency": "Energy gain"}[name]
+                self.mutation.text = f"{species} G{generation}   ·   {trait} {change:+.1f}%"
+                self.mutation.position = (20, self.height - 137, 0)
+            self.colony_panel.width = max(174, self.mutation.content_width + 20) if mutation else 174
+            self.colony_panel.height = 103 if mutation else 79
+            self.colony_panel.y = self.height - 51 - self.colony_panel.height
             self.colony_panel.draw()
             feeders, hunters = scope.colony.counts()
             self.feeder_count.text = f"Feeders  {feeders}"
@@ -220,6 +232,8 @@ class Viewer(pyglet.window.Window):
             self.feeder_count.draw()
             self.hunter_count.draw()
             self.events.draw()
+            if mutation:
+                self.mutation.draw()
         water = scope.water_m()
         rain = self.world.water_cycle.at(scope.direction)[0]
         if fluid and fluid.temperature_c > AMBIENT_C + 0.01:
