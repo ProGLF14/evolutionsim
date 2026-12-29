@@ -6,7 +6,27 @@ import numpy as np
 
 
 # Grain frequency, color channel and displacement in kilometers.
-ROCK_DETAIL = ((0.018, 0, 0.32), (0.11, 1, 0.065), (0.9, 2, 0.009), (6.0, 0, 0.0011))
+ROCK_DETAIL = ((0.018, 0, 0.10), (0.11, 1, 0.025), (0.9, 2, 0.006), (6.0, 0, 0.0011))
+
+
+def fill_small_basins(heights, minimum_cells):
+    """Raise small, disconnected pools to low ground. Longitude wraps at the seam."""
+    unvisited = heights < 0
+    rows, columns = heights.shape
+    for row, column in zip(*np.nonzero(unvisited)):
+        if not unvisited[row, column]:
+            continue
+        unvisited[row, column] = False
+        component = [(row, column)]
+        for y, x in component:
+            neighbors = ((y - 1, x), (y + 1, x), (y, (x - 1) % columns), (y, (x + 1) % columns))
+            for ny, nx in neighbors:
+                if 0 <= ny < rows and unvisited[ny, nx]:
+                    unvisited[ny, nx] = False
+                    component.append((ny, nx))
+        if len(component) < minimum_cells:
+            for y, x in component:
+                heights[y, x] = 0.08
 
 
 def noise(grid, x, y, z):
@@ -53,13 +73,14 @@ class Terrain:
         def sample(frequency):
             return noise(grid, frequency * x, frequency * y, frequency * z)
 
-        # Large basins and plateaus, with narrow mountain belts on the high ground.
-        land = sample(2.4) + 0.48 * sample(5) + 0.24 * sample(11) + 0.12 * sample(23)
+        # Broad plateaus and low coastal plains. Keep the fine noise away from sea level.
+        land = sample(2.4) + 0.48 * sample(5) + 0.17 * sample(11) + 0.055 * sample(23)
         land -= np.percentile(land, 62)
-        ridges = np.exp(-3 * np.abs(sample(9) + 0.45 * sample(21) + 0.2 * sample(52)))
-        highlands = np.clip(land, 0, 1)
-        relief = 2.6 * land + 5.8 * highlands * ridges
-        relief += 0.38 * sample(45) + 0.19 * sample(96) + 0.09 * sample(190)
+        ridges = np.exp(-2 * np.abs(sample(9) + 0.25 * sample(21)))
+        highlands = np.clip(land - 0.35, 0, 1)
+        relief = np.where(land > 0, 1.65 * land, 2.6 * land)
+        relief += highlands * (2.8 * ridges + 0.12 * sample(45))
+        fill_small_basins(relief, max(1, width * width // 4096))
         self.heights = np.clip(relief, -10.2, 8.6)
 
     def elevation_at(self, x: float, y: float, z: float) -> float:
@@ -77,6 +98,9 @@ class Terrain:
     def detailed_elevation(self, direction, radius_km):
         """Sample the same repeating, trilinear rock texture as the close-up mesh."""
         height = self.elevation_at(*direction)
+        # Fade rock detail at sea level so it cannot punch new holes in the coast.
+        coastal = min(abs(height) / 0.1, 1.0)
+        fade = coastal**2 * (3 - 2 * coastal)
         size = self.grain.shape[0]
         for frequency, channel, amplitude in ROCK_DETAIL:
             coords = np.asarray(direction) * (radius_km * frequency * size) - 0.5
@@ -86,5 +110,5 @@ class Terrain:
             values = self.grain[np.ix_([z, (z + 1) % size], [y, (y + 1) % size],
                                        [x, (x + 1) % size])][..., channel]
             sample = np.array([1 - w, w]) @ (values @ [1 - u, u]) @ [1 - v, v]
-            height += amplitude * (sample / 255 - 0.5)
+            height += fade * amplitude * (sample / 255 - 0.5)
         return float(height)

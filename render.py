@@ -5,21 +5,7 @@ import numpy as np
 
 from flight import LOCAL_RANGE_KM
 from terrain import ROCK_DETAIL
-
-
-SKY_VERTEX_SHADER = """
-#version 330
-uniform vec3 forward;
-uniform vec3 right;
-uniform vec3 up;
-out vec3 direction;
-
-void main() {
-    vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
-    direction = forward + p.x * right + p.y * up;
-    gl_Position = vec4(p, 0.0, 1.0);
-}
-"""
+from weather import RAY_VERTEX_SHADER, Weather
 
 SKY_FRAGMENT_SHADER = """
 #version 330
@@ -102,9 +88,10 @@ void main() {
     height = texture(elevations, uv).r;
     // Roughness at scales smaller than the global elevation grid.
     vec3 km = direction * radius;
-    float detail = flying ? 1.0 : 1.0 - smoothstep(80.0, 160.0, span);
+    float detail = smoothstep(0.0, 0.1, abs(height));
+    if (!flying) detail *= 1.0 - smoothstep(80.0, 160.0, span);
     float relief = rock_relief(km);
-    height += flying ? relief : clamp(relief, -0.09 * span, 0.09 * span) * detail;
+    height += detail * (flying ? relief : clamp(relief, -0.09 * span, 0.09 * span));
     // Project relative to the selected ground point, in kilometers. This
     // preserves meter-scale detail even when the planet is thousands of km wide.
     float altitude = water ? 0.0 : height;
@@ -181,9 +168,9 @@ void main() {
     }
 
     // Iron-rich bare rock. Fine fractures and mineral flecks remain fixed in place.
-    vec3 rock = mix(vec3(0.37, 0.16, 0.095), vec3(0.76, 0.37, 0.20),
-                    smoothstep(-2.0, 5.0, height + 1.6 * coarse.x));
-    rock *= 1.0 + 0.62 * detail.x;
+    vec3 rock = mix(vec3(0.40, 0.18, 0.10), vec3(0.76, 0.37, 0.20),
+                    smoothstep(-2.0, 5.0, height + 0.7 * coarse.x));
+    rock *= 1.0 + 0.46 * detail.x;
     rock *= 1.0 + 0.22 * (sand.g + grit.r);
     float cracks = 1.0 - smoothstep(0.0, 0.05, abs(fine.y + 0.4 * chips.y + 0.3 * grit.y));
     rock *= 1.0 - 0.28 * cracks;
@@ -192,7 +179,7 @@ void main() {
         vec3 slope = normalize(cross(dFdx(point), dFdy(point)));
         normal = normalize(mix(surface_normal, slope, 0.18));
     }
-    vec3 n = normalize(normal + 0.38 * detail);
+    vec3 n = normalize(normal + 0.24 * detail);
     float sun = max(dot(n, light), 0.0);
     float edge = pow(1.0 - max(dot(view, radial), 0.0), 4.0);
     vec3 lit = rock * (0.13 + 1.05 * sun) + edge * vec3(0.12, 0.14, 0.16);
@@ -240,7 +227,8 @@ class Globe:
     def __init__(self, context, world):
         self.context = context
         self.world = world
-        self.sky_program = context.program(vertex_shader=SKY_VERTEX_SHADER,
+        self.weather = Weather(context, world.radius_km)
+        self.sky_program = context.program(vertex_shader=RAY_VERTEX_SHADER,
                                            fragment_shader=SKY_FRAGMENT_SHADER)
         self.sky = context.vertex_array(self.sky_program, [])
         self.program = context.program(vertex_shader=VERTEX_SHADER,

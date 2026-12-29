@@ -108,10 +108,12 @@ class Viewer(pyglet.window.Window):
             clearance = self.flight.clearance
             eye_height = self.flight.altitude
             eye = frame[0] * clearance
+            eye_km = self.flight.position
         else:
             eye, backward, right, up, frame = self.camera()
             clearance = self.clearance
             eye_height = (eye.length() - 1) * self.world.radius_km
+            eye_km = eye * self.world.radius_km
         if eye_height < 0:
             self.gl.clear(0.012, 0.21, 0.30)
         else:
@@ -119,11 +121,13 @@ class Viewer(pyglet.window.Window):
         outward, east, north = frame
         light = (outward - east * 1.1 + north * 0.85).normalize()
         looking_up = self.look_up and eye_height < 0
+        local = self.flight or (clearance <= LOCAL_RANGE_KM and not looking_up)
+        screen_right = right * (self.width * self.pixel_scale / 2)
+        screen_up = up * (self.height * self.pixel_scale / 2)
         if self.flight:
             near, far = min(0.02, clearance * 0.04), 2 * self.world.radius_km
             if eye_height >= 0:
-                self.globe.draw_sky(outward, forward, right * (self.width * self.pixel_scale / 2),
-                                    up * (self.height * self.pixel_scale / 2), light)
+                self.globe.draw_sky(outward, forward, screen_right, screen_up, light)
         elif looking_up:
             backward = -outward
             up = north
@@ -137,8 +141,13 @@ class Viewer(pyglet.window.Window):
         view = Mat4.look_at(eye, eye - backward, up)
         fov = 2 * degrees(atan(self.height * self.pixel_scale / 2))
         projection = Mat4.perspective_projection(self.width / self.height, near, far, fov)
+        elapsed = monotonic() - self.started
         self.globe.draw(projection @ view, eye, light, frame, clearance,
-                        eye_height, monotonic() - self.started, looking_up, self.flight)
+                        eye_height, elapsed, looking_up, self.flight)
+        if eye_height >= 0:
+            units = 1 if local else self.world.radius_km
+            self.globe.weather.draw(eye_km, -backward, screen_right, screen_up, light,
+                                    (near * units, far * units), elapsed)
         self.gl.disable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
         self.draw_labels(eye_height, looking_up)
 

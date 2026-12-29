@@ -3,9 +3,11 @@ My evolution simulator
 
 ## Rocky world
 
-The world has a 3,000 km reference radius and a rocky surface with basins, plateaus, and mountain ranges. The terrain comes from 3D noise sampled on a sphere. The default seed of 42 produces elevations from about −7,672 m to +8,600 m. Change `World(seed=42)` to another nonnegative integer seed to generate a different landscape.
+The world has a 3,000 km reference radius and a rocky surface with basins, plateaus, and mountain ranges. The terrain comes from 3D noise sampled on a sphere. The default seed of 42 produces elevations from about −6,958 m to +7,584 m. Change `World(seed=42)` to another nonnegative integer seed to generate a different landscape.
 
-Water fills basins up to zero elevation. The land and seabed are bare reddish-brown rock. The six layers run from the upper crust through the lower crust, upper mantle, lower mantle, upper core, and lower core. Terrain changes the thickness of the upper crust. The deeper boundaries stay spherical.
+Water fills basins up to zero elevation. Small enclosed pools become low coastal plains. The land and seabed are bare reddish-brown rock. The six layers run from the upper crust through the lower crust, upper mantle, lower mantle, upper core, and lower core. Terrain changes the thickness of the upper crust. The deeper boundaries stay spherical.
+
+Cloud bands drift around the planet at 5 km above sea level. Fly below dense clouds to see rain. Weather is visual and does not change the water level or terrain.
 
 ## Run the viewer
 
