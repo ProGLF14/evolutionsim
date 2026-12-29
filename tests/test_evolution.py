@@ -4,7 +4,7 @@ from unittest.mock import Mock
 import numpy as np
 
 from cells import Body, Cell, Colony, FEEDER, HUNTER
-from evolution import BUSH, FUNGI, TREE, Ecosystem, MATURATION_SECONDS
+from evolution import BUSH, FUNGI, TREE, Ecosystem, GENERATION_SECONDS, MATURATION_SECONDS
 
 
 def cell(x, kind=FEEDER):
@@ -24,6 +24,7 @@ class EvolutionTest(unittest.TestCase):
         colony.ecosystem.advance(5000, [parent, child], [])
         self.assertIsNone(colony.ecosystem.largest)
         self.assertFalse(colony.ecosystem.growth)
+        self.assertFalse(colony.ecosystem.animals)
 
     def test_connected_cells_share_energy_and_split(self):
         ecosystem = Ecosystem(1.3, 42)
@@ -34,23 +35,61 @@ class EvolutionTest(unittest.TestCase):
         ecosystem.advance(MATURATION_SECONDS - 1, [a, b, c], [])
         self.assertFalse(ecosystem.groups)
         ecosystem.advance(1, [a, b, c], [])
-        self.assertEqual(ecosystem.largest.members, (a, b, c))
-        self.assertAlmostEqual(a.energy + b.energy + c.energy, 40)
-        self.assertGreater(c.energy, 10)
+        self.assertEqual(ecosystem.groups[0].members, (a, b, c))
+        animal = ecosystem.animals[FEEDER]
+        self.assertEqual(animal.founder_cells, 3)
+        self.assertAlmostEqual(a.energy + b.energy + c.energy + animal.energy, 40)
+        self.assertGreater(c.energy + animal.energy / animal.founder_cells, 10)
         a.unlink(b)
         ecosystem.advance(1, [a, b, c], [])
-        self.assertEqual(ecosystem.largest.members, (b, c))
+        self.assertEqual(ecosystem.groups[0].members, (b, c))
         b.unlink(c)
         ecosystem.advance(1, [a, b, c], [])
-        self.assertIsNone(ecosystem.largest)
+        self.assertFalse(ecosystem.groups)
+        self.assertIs(ecosystem.animals[FEEDER], animal)
 
-    def test_hunters_stay_multicellular(self):
+    def test_hunters_need_prey_to_found_an_animal_lineage(self):
         ecosystem = Ecosystem(1.3, 42)
         a, b = cell(0, HUNTER), cell(10, HUNTER)
         link(a, b)
         ecosystem.advance(50000, [a, b], [])
         self.assertEqual(ecosystem.largest.stage, "Multicellular")
         self.assertFalse(ecosystem.growth)
+        self.assertFalse(ecosystem.animals)
+
+    def test_animal_stages_require_a_mature_group_and_food(self):
+        ecosystem = Ecosystem(1.3, 42)
+        a, b = cell(0), cell(10)
+        link(a, b)
+        cells = [a, b] + [cell(100 + i) for i in range(30)]
+        ecosystem.advance(MATURATION_SECONDS - 1, cells, [])
+        self.assertFalse(ecosystem.animals)
+        ecosystem.advance(1, cells, [])
+        animal = ecosystem.animals[FEEDER]
+        self.assertEqual(animal.founder_cells, 2)
+        self.assertEqual(animal.stage, "Cell chain")
+        stages = []
+        for _ in range(150):
+            ecosystem.advance(GENERATION_SECONDS, cells, [])
+            if animal.stage not in stages:
+                stages.append(animal.stage)
+            if animal.length_m == animal.limit_m:
+                break
+        self.assertEqual(stages, ["Cell chain", "Swimmer", "Finned", "Shore crawler", "Dinosaur-like"])
+        self.assertEqual(animal.length_m, 6.0)
+        self.assertIn(BUSH, ecosystem.growth)
+        self.assertIs(ecosystem.featured, animal)
+
+    def test_hunter_animal_consumes_feeder_descendants(self):
+        ecosystem = Ecosystem(1.3, 42)
+        a, b = cell(0), cell(10)
+        c, d = cell(20, HUNTER), cell(30, HUNTER)
+        link(a, b)
+        link(c, d)
+        ecosystem.advance(GENERATION_SECONDS, [a, b, c, d], [])
+        self.assertEqual(ecosystem.animals[FEEDER].population, 1)
+        self.assertEqual(ecosystem.animals[HUNTER].generation, 1)
+        self.assertEqual(ecosystem.animals[HUNTER].limit_m, 8.0)
 
     def test_dead_cells_remain_and_settle_after_extinction(self):
         vent = Mock(heat_kw=20000)

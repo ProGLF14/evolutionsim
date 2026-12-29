@@ -82,7 +82,8 @@ class Timeline:
             size = distance_label(subject.length_m)
             self.stage.text = f"C  {subject.stage}   {size}" if width >= 800 else f"C  {size}"
             # A logarithmic scale keeps the early microscopic stages visible.
-            self.progress.width = width * min(1, max(0, log(subject.length_m / 0.00001) / log(600000)))
+            maximum = getattr(subject, "limit_m", 6.0)
+            self.progress.width = width * min(1, max(0, log(subject.length_m / 0.00001) / log(maximum / 0.00001)))
         else:
             self.stage.text = "C  Cells"
             self.progress.width = 0

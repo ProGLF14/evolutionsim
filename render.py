@@ -3,6 +3,7 @@
 import moderngl
 import numpy as np
 
+from evolution import Growth
 from flight import LOCAL_RANGE_KM
 from terrain import ROCK_DETAIL
 from vegetation import VegetationRenderer
@@ -371,7 +372,7 @@ class Globe:
             if program is self.local_program:
                 if not specimen:
                     self.vent_renderer.draw(projection_view, frame, ground, light, time)
-                if eye_height >= 0 and clearance < 0.2:
+                if eye_height >= 0 and clearance < 0.2 and (not specimen or isinstance(specimen, Growth)):
                     forms = {stage: form for colony in self.world.colonies.values()
                              for stage, form in colony.ecosystem.growth.items()}
                     if specimen:

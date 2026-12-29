@@ -32,9 +32,13 @@ The bottom readout shows the coordinates and ground elevation or total water dep
 
 Use the buttons along the bottom or keys **1–7** for **1×, 2×, 4×, 8×, 50×, 100×, and 1000×**. Press **P** or the pause button to pause and resume. The clock shows elapsed simulation time. Camera movement uses real time. Press **R** to reset the view without restarting the simulation.
 
-Press **C** or click the stage at the right end of the timeline to follow the most advanced life at a vent. From orbit, the viewer selects the nearest vent. You can also select a vent with **V** first. Press **C** again to cycle through the living groups, fungi, bushes and trees that have developed. Drag to orbit a land specimen, scroll to zoom, and use **Esc** to return. The thin line above the controls tracks size on a logarithmic scale.
+Press **C** or click the stage at the right end of the timeline to follow the largest animal lineage at a vent. Before animals appear, the viewer follows the largest living group or land form. From orbit, the viewer selects the nearest vent. You can also select a vent with **V** first. Press **C** again to cycle through the living groups, fungi, bushes, trees and animal lineages that have developed. Drag to orbit, scroll to zoom, and use **Esc** to return. The thin line above the controls tracks size on a logarithmic scale.
 
-Cells that stay connected for five simulated seconds form a multicellular group. Members share energy, including through indirect connections. A group can split if a bond breaks or a member dies. Division produces another cell. Hunters can form groups and remain microscopic.
+Cells that stay connected for five simulated seconds form a multicellular group. Members share energy, including through indirect connections. A group can split if a bond breaks or a member dies. Division produces another cell.
+
+An animal lineage can start from a living multicellular group. Each founding cell contributes one unit of energy. A hunter group also needs feeder descendants to hunt. The viewer shows one representative of each population. In water, feeder descendants depend on the cell population. On land they feed on bushes. Hunter descendants consume feeder animals.
+
+Each well-fed lineage can reproduce once per 120 simulated seconds. Its descendants inherit traits with small mutations and retain more cells as they grow. The body plan progresses from a cell chain to a swimmer at 1 mm, a finned animal at 5 cm, a shore crawler at 25 cm, and a dinosaur-like animal at 2 m. At 1.3 g the maximum lengths are 6 m for feeder descendants and 8 m for hunters. The timing depends on group formation, food and inherited traits.
 
 Multicellular feeder groups build up the capacity to establish land lineages. The model compresses dispersal and development into a measure of time spent feeding together. At full activity, fungi can establish after 300 simulated seconds with dead material available, bushes after 1,500 seconds and trees after 4,500 seconds. Smaller groups take longer. Fungi use nutrients from settled bodies. Bushes and trees continue to grow after establishment. Each lineage inherits traits from its founding group and mutates across generations.
 
@@ -109,6 +113,7 @@ print(colony.counts())                     # Feeders and hunters
 world.advance(300, accelerated=True)       # Fast-forward the planet and colony
 print(colony.ecosystem.groups)             # Living multicellular groups
 print(colony.ecosystem.growth.keys())      # Established land forms
+print(colony.ecosystem.animals)            # Animal lineages by founder type
 print(len(colony.bodies))                  # Cell remains
 print(vent.source_depth_km, vent.heat_kw, vent.chemicals_g_s)
 print(world.vent_field.sample(vent.direction, vent.height_m))  # Fluid at the mouth

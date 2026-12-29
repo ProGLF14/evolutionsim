@@ -1,6 +1,7 @@
-"""Living cell groups and the feeder lineages they can establish on land."""
+"""Living cell groups and their animal, fungal and plant descendants."""
 
 from dataclasses import dataclass
+from math import sqrt
 
 import numpy as np
 
@@ -9,6 +10,8 @@ FEEDER = 1
 HUNTER = 2
 MATURATION_SECONDS = 5
 GENERATION_SECONDS = 120
+SHORE_LENGTH_M = 0.25
+DINOSAUR_LENGTH_M = 2.0
 FUNGI = "Fungi"
 BUSH = "Bush"
 TREE = "Tree"
@@ -59,6 +62,48 @@ class Multicellular:
 
 
 @dataclass
+class Animal:
+    """A representative descendant of a living, energy-sharing group."""
+
+    kind: int
+    traits: object
+    founder: object
+    founder_cells: int
+    length_m: float
+    limit_m: float
+    energy: float
+    generation: int = 0
+    population: int = 1
+    elapsed: float = 0.0
+
+    @property
+    def on_land(self):
+        return self.length_m >= SHORE_LENGTH_M
+
+    @property
+    def stage(self):
+        if self.length_m < 0.001:
+            return "Cell chain"
+        if self.length_m < 0.05:
+            return "Swimmer"
+        if not self.on_land:
+            return "Finned"
+        if self.length_m < DINOSAUR_LENGTH_M:
+            return "Shore crawler"
+        return "Dinosaur-like"
+
+    def reproduce(self, rng):
+        self.traits, _, _ = self.traits.inherit(self.founder, rng)
+        self.generation += 1
+        self.population = min(12, self.population + 1)
+        self.energy -= 1.0
+        # Descendants retain more cells after division. The inherited cell size
+        # influences the rate, while the load on the skeleton limits body length.
+        growth = rng.uniform(1.13, 1.21) * sqrt(self.traits.radius_um / self.founder.radius_um)
+        self.length_m = min(self.limit_m, self.length_m * growth)
+
+
+@dataclass
 class Growth:
     stage: str
     limit_m: float
@@ -87,16 +132,32 @@ class Ecosystem:
     def __init__(self, gravity_g, seed):
         self.gravity_g = gravity_g
         self.rng = np.random.default_rng([*np.atleast_1d(seed).tolist(), 91])
+        self.animal_rng = np.random.default_rng([*np.atleast_1d(seed).tolist(), 92])
         self.groups = []
         self.growth = {}
+        self.animals = {}
         self.development = 0.0
         self.next_body = 0
 
     @property
+    def subjects(self):
+        """Use the lineage's kind as its stable key across changes of body plan."""
+        options = {}
+        if self.groups:
+            options[Multicellular.stage] = max(self.groups, key=lambda group: len(group.members))
+        options.update(self.growth)
+        options.update(self.animals)
+        return options
+
+    @property
     def largest(self):
-        if self.growth:
-            return max(self.growth.values(), key=lambda form: form.length_m)
-        return max(self.groups, key=lambda group: len(group.members), default=None)
+        return max(self.subjects.values(), key=lambda form: form.length_m, default=None)
+
+    @property
+    def featured(self):
+        if self.animals:
+            return max(self.animals.values(), key=lambda animal: animal.length_m)
+        return self.largest
 
     def update_groups(self, cells, seconds):
         self.groups.clear()
@@ -111,8 +172,8 @@ class Ecosystem:
 
     def advance(self, seconds, cells, bodies):
         self.update_groups(cells, seconds)
-        # The founding cells must be alive, attached and feeding. Bare divisions
-        # and hunter groups never contribute to the growth of land lineages.
+        self.advance_animals(seconds, cells)
+        # Only feeder groups contribute to the growth of land vegetation.
         feeders = [group for group in self.groups if group.members[0].kind == FEEDER]
         if feeders:
             tissue = sum(cell.traits.efficiency for group in feeders for cell in group.members)
@@ -145,3 +206,47 @@ class Ecosystem:
             else:
                 # Once established, rooted plants grow independently of the vent.
                 form.advance(seconds, self.rng)
+
+    def advance_animals(self, seconds, cells):
+        for group in self.groups:
+            kind = group.members[0].kind
+            if kind in self.animals or (kind == HUNTER and FEEDER not in self.animals):
+                continue
+            # A new branch needs energy from the entire connected group.
+            if any(cell.energy < 2 for cell in group.members):
+                continue
+            for cell in group.members:
+                cell.energy -= 1
+            traits = group.members[0].traits
+            limit = (7.8 if kind == FEEDER else 10.4) / self.gravity_g
+            self.animals[kind] = Animal(kind, traits, traits, len(group.members),
+                                        group.length_m, limit, float(len(group.members)))
+
+        for kind in (FEEDER, HUNTER):
+            animal = self.animals.get(kind)
+            if not animal:
+                continue
+            animal.elapsed += seconds
+            while animal.elapsed >= GENERATION_SECONDS:
+                animal.elapsed -= GENERATION_SECONDS
+                self.feed_animal(animal, cells)
+                animal.energy -= animal.traits.upkeep + 0.04 * animal.traits.speed_um_s / animal.founder.speed_um_s
+                if animal.energy <= 0:
+                    del self.animals[kind]
+                    break
+                if animal.energy >= 1:
+                    animal.reproduce(self.animal_rng)
+                animal.energy = min(animal.energy, 2.0)
+
+    def feed_animal(self, animal, cells):
+        if animal.kind == HUNTER:
+            prey = self.animals.get(FEEDER)
+            if prey and prey.population > 1:
+                prey.population -= 1
+                animal.energy += 4.2 * animal.traits.efficiency
+        else:
+            if animal.on_land:
+                supply = 1.0 if BUSH in self.growth else 0.0
+            else:
+                supply = min(1.0, sum(cell.kind == FEEDER for cell in cells) / 28)
+            animal.energy += 1.7 * supply * animal.traits.efficiency
