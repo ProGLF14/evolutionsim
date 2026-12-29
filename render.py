@@ -3,8 +3,40 @@
 import moderngl
 import numpy as np
 
+from flight import LOCAL_RANGE_KM
+from terrain import ROCK_DETAIL
 
-LOCAL_RANGE_KM = 40
+
+SKY_VERTEX_SHADER = """
+#version 330
+uniform vec3 forward;
+uniform vec3 right;
+uniform vec3 up;
+out vec3 direction;
+
+void main() {
+    vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+    direction = forward + p.x * right + p.y * up;
+    gl_Position = vec4(p, 0.0, 1.0);
+}
+"""
+
+SKY_FRAGMENT_SHADER = """
+#version 330
+uniform vec3 outward;
+uniform vec3 light;
+in vec3 direction;
+out vec4 color;
+
+void main() {
+    vec3 ray = normalize(direction);
+    float elevation = max(0.0, dot(ray, outward));
+    vec3 sky = mix(vec3(0.62, 0.60, 0.56), vec3(0.16, 0.32, 0.47), sqrt(elevation));
+    float sun = max(0.0, dot(ray, light));
+    sky += vec3(0.45, 0.36, 0.22) * pow(sun, 18.0);
+    color = vec4(sky, 1.0);
+}
+"""
 
 
 VERTEX_SHADER = """
@@ -37,6 +69,8 @@ uniform vec3 north;
 uniform float radius;
 uniform float span;
 uniform float ground;
+uniform bool flying;
+uniform vec3 layers[4];
 uniform bool water;
 in vec2 offset;
 out vec3 point;
@@ -44,16 +78,22 @@ out vec3 surface_normal;
 out float height;
 
 float rock_relief(vec3 km) {
-    float ridges = texture(grain, km * 0.018).r - 0.5;
-    float hills = texture(grain, km * 0.11).g - 0.5;
-    float boulders = texture(grain, km * 0.9).b - 0.5;
-    float stones = texture(grain, km * 6.0).r - 0.5;
-    return 0.32 * ridges + 0.065 * hills + 0.009 * boulders + 0.0011 * stones;
+    float relief = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        vec3 layer = layers[i];
+        relief += (texture(grain, km * layer.x)[int(layer.y)] - 0.5) * layer.z;
+    }
+    return relief;
 }
 
 void main() {
     // A dense patch follows the camera, including across the poles and seam.
     vec2 delta = offset * span;
+    if (flying) {
+        // Spread the outer vertices out to the horizon while retaining detail nearby.
+        float range = log(1.0 + 0.4 * radius / span);
+        delta = sign(offset) * span * (exp(abs(offset) * range) - 1.0);
+    }
     vec3 direction = normalize(center + (delta.x * east + delta.y * north) / radius);
     vec2 uv = vec2(atan(direction.x, direction.z) / 6.2831853 + 0.5,
                    asin(clamp(direction.y, -1.0, 1.0)) / 3.14159265 + 0.5);
@@ -62,9 +102,9 @@ void main() {
     height = texture(elevations, uv).r;
     // Roughness at scales smaller than the global elevation grid.
     vec3 km = direction * radius;
-    float detail = 1.0 - smoothstep(80.0, 160.0, span);
+    float detail = flying ? 1.0 : 1.0 - smoothstep(80.0, 160.0, span);
     float relief = rock_relief(km);
-    height += clamp(relief, -0.09 * span, 0.09 * span) * detail;
+    height += flying ? relief : clamp(relief, -0.09 * span, 0.09 * span) * detail;
     // Project relative to the selected ground point, in kilometers. This
     // preserves meter-scale detail even when the planet is thousands of km wide.
     float altitude = water ? 0.0 : height;
@@ -72,7 +112,7 @@ void main() {
     float scale = (radius + altitude) / distance;
     float drop = dot(delta, delta) * scale / (radius + distance);
     point = scale * (delta.x * east + delta.y * north) + center * (altitude - ground - drop);
-    float step_km = span / 160.0;
+    float step_km = flying ? max(0.001, length(delta) / 24.0) : span / 160.0;
     float dx = rock_relief(km + east * step_km) - rock_relief(km - east * step_km);
     float dy = rock_relief(km + north * step_km) - rock_relief(km - north * step_km);
     surface_normal = normalize(direction - (east * dx + north * dy) * detail / (2.0 * step_km));
@@ -90,6 +130,7 @@ uniform float clearance;
 uniform float eye_height;
 uniform bool water;
 uniform bool local;
+uniform bool flying;
 uniform vec3 origin;
 uniform float time;
 in vec3 point;
@@ -103,6 +144,8 @@ void main() {
     vec3 radial = normalize(km);
     float distance_km = length(eye - point) * (local ? 1.0 : radius);
     float closeup = 1.0 - smoothstep(2.0, 120.0, clearance);
+    float fog = flying ? 1.0 - exp(-distance_km / (5.0 + 1.4 * clearance)) : 0.0;
+    vec3 sky = vec3(0.62, 0.60, 0.56);
     vec3 coarse = texture(grain, km * 0.002).rgb - 0.5;
     vec3 medium = texture(grain, km * 0.029).rgb - 0.5;
     vec3 fine = texture(grain, km * 0.32).rgb - 0.5;
@@ -133,7 +176,7 @@ void main() {
         sea *= 0.4 + 0.7 * max(dot(radial, light), 0.0);
         sea += vec3(0.34, 0.49, 0.57) * reflection + sparkle * 0.7;
         float opacity = mix(0.76 + 0.22 * depth, 0.51 + 0.19 * depth, closeup);
-        color = vec4(sea, min(1.0, opacity + reflection * 0.55 + sparkle));
+        color = vec4(mix(sea, sky, fog), min(1.0, opacity + reflection * 0.55 + sparkle + fog));
         return;
     }
 
@@ -161,6 +204,8 @@ void main() {
         lit = lit * vec3(0.72, 1.15, 1.35) + vec3(0.025, 0.11, 0.14);
         lit += vec3(0.14, 0.26, 0.25) * glint * exp(0.4 * height);
         lit = mix(lit, vec3(0.012, 0.21, 0.30), haze);
+    } else {
+        lit = mix(lit, sky, fog);
     }
     color = vec4(lit, 1.0);
 }
@@ -195,14 +240,17 @@ class Globe:
     def __init__(self, context, world):
         self.context = context
         self.world = world
+        self.sky_program = context.program(vertex_shader=SKY_VERTEX_SHADER,
+                                           fragment_shader=SKY_FRAGMENT_SHADER)
+        self.sky = context.vertex_array(self.sky_program, [])
         self.program = context.program(vertex_shader=VERTEX_SHADER,
                                        fragment_shader=FRAGMENT_SHADER)
         self.local_program = context.program(vertex_shader=LOCAL_VERTEX_SHADER,
                                              fragment_shader=FRAGMENT_SHADER)
-        rng = np.random.default_rng(world.seed)
-        grain = rng.integers(0, 256, (64, 64, 64, 3), dtype=np.uint8)
+        grain = world.terrain.grain
         self.grain = context.texture3d((64, 64, 64), 3, grain.tobytes())
         self.grain.build_mipmaps()
+        self.local_program["layers"].write(np.array(ROCK_DETAIL, dtype="f4").tobytes())
         for program in (self.program, self.local_program):
             program["grain"].value = 0
             program["radius"].value = world.radius_km
@@ -221,7 +269,7 @@ class Globe:
         self.elevations = context.texture(heights.shape[::-1], 1, heights.tobytes(), dtype="f4")
         self.elevations.repeat_y = False
         self.local_program["elevations"].value = 1
-        axis = np.linspace(-1, 1, 321, dtype="f4")
+        axis = np.linspace(-1, 1, 481, dtype="f4")
         offsets = np.stack(np.meshgrid(axis, axis), axis=-1)
         self.patch = context.vertex_array(
             self.local_program,
@@ -229,17 +277,24 @@ class Globe:
             context.buffer(triangles(len(axis), len(axis), wrap=False).tobytes()),
         )
 
-    def draw(self, projection_view, eye, light, frame, clearance, eye_height, time, looking_up):
+    def draw_sky(self, outward, forward, right, up, light):
+        for name, value in zip(("outward", "forward", "right", "up", "light"),
+                               (outward, forward, right, up, light)):
+            self.sky_program[name].value = tuple(value)
+        self.sky.render(vertices=3)
+
+    def draw(self, projection_view, eye, light, frame, clearance, eye_height, time, looking_up,
+             flight=None):
         self.grain.use(location=0)
-        if clearance < LOCAL_RANGE_KM and not looking_up:
+        if flight is not None or (clearance <= LOCAL_RANGE_KM and not looking_up):
             program, surface = self.local_program, self.patch
             self.elevations.use(location=1)
             for name, vector in zip(("center", "east", "north"), frame):
                 program[name].value = tuple(vector)
-            ground = self.world.terrain.elevation_at(*frame[0])
+            ground = flight.ground if flight else self.world.terrain.elevation_at(*frame[0])
             program["ground"].value = ground
             program["origin"].value = tuple(frame[0] * (self.world.radius_km + ground))
-            program["span"].value = 4 * clearance
+            program["span"].value = clearance if flight else 4 * clearance
         else:
             program, surface = self.program, self.surface
         program["projection_view"].value = tuple(projection_view)
@@ -248,15 +303,16 @@ class Globe:
         program["clearance"].value = clearance
         program["eye_height"].value = eye_height
         program["time"].value = time
-        if looking_up:
+        program["flying"].value = flight is not None
+        if not looking_up:
+            program["water"].value = False
+            surface.render()
+        if eye_height < 0 and (looking_up or flight):
             program["water"].value = True
             self.context.cull_face = "front"
             surface.render()
             self.context.cull_face = "back"
-            return
-        program["water"].value = False
-        surface.render()
-        if eye_height >= 0:
+        elif eye_height >= 0:
             program["water"].value = True
             self.context.enable(moderngl.BLEND)
             self.context.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA

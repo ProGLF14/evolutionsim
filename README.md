@@ -22,6 +22,16 @@ Over water, keep scrolling in to dive toward the seabed. Hold the **right mouse 
 
 The bottom readout shows the coordinates and ground elevation or total water depth at the pointer. The top readout shows the camera's depth below the water surface during a dive. The viewer uses clear water and extra lighting so the seabed remains visible at depth.
 
+## Free camera
+
+Zoom to within 40 km of the ground or seabed, then press **F**. The camera can fly through the water surface and stays between 10 m and 40 km above the rock.
+
+- Move the mouse to look around. You can turn a full circle and look straight up or down.
+- Use **W/S** to fly forward or backward along your line of sight and **A/D** to move sideways.
+- Use **Q/E** to descend or rise, or use **Ctrl/Space**.
+- Scroll to adjust the flight speed. Hold **Shift** for four times the displayed speed.
+- Press **F** or **Esc** to return to the globe view at your current location. Press **R** to reset the view.
+
 ## Use the world in Python
 
 Coordinates are in kilometers relative to the center. The positive Y axis points north and the positive Z axis points toward the equator at zero longitude.

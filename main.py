@@ -8,7 +8,8 @@ import pyglet
 from pyglet.math import Mat4, Vec3
 from pyglet.window import key, mouse
 
-from render import Globe, LOCAL_RANGE_KM
+from flight import Flight, LOCAL_RANGE_KM
+from render import Globe
 from world import EARTH_GRAVITY, World
 
 
@@ -34,16 +35,49 @@ class Viewer(pyglet.window.Window):
         self.header = pyglet.shapes.Rectangle(0, 0, 0, 40, color=(11, 15, 22, 210))
         self.footer = pyglet.shapes.Rectangle(0, 0, 0, 65, color=(11, 15, 22, 210))
         self.pointer = None
+        self.flight = None
+        self.pressed = set()
+        self.hint = ""
         self.started = monotonic()
         self.reset_view()
         self.set_visible(True)
 
     def reset_view(self):
+        self.end_flight()
         self.longitude = 0.0
         self.latitude = 0.22
         self.clearance = 2.1 * self.world.radius_km
         self.look_up = False
         self.zoom_target = None
+        self.hint = ""
+
+    def start_flight(self):
+        if self.clearance > LOCAL_RANGE_KM:
+            self.hint = "Zoom closer to use free camera"
+            return
+        eye, backward, _, _, _ = self.camera()
+        self.flight = Flight(self.world, eye, backward)
+        self.hint = ""
+        self.look_up = False
+        self.zoom_target = None
+        self.set_exclusive_mouse(True)
+        pyglet.clock.schedule(self.update_flight)
+
+    def end_flight(self):
+        if self.flight is None:
+            return
+        outward = self.flight.frame[0]
+        self.longitude = atan2(outward.x, outward.z)
+        self.latitude = atan2(outward.y, hypot(outward.x, outward.z))
+        self.clearance = max(0.06, self.flight.clearance)
+        self.flight = None
+        self.pressed.clear()
+        self.set_exclusive_mouse(False)
+        pyglet.clock.unschedule(self.update_flight)
+
+    def update_flight(self, dt):
+        if self.flight:
+            self.flight.move(self.pressed, dt)
 
     @property
     def pixel_scale(self):
@@ -67,33 +101,48 @@ class Viewer(pyglet.window.Window):
 
     def on_draw(self):
         self.gl.viewport = (0, 0, *self.get_framebuffer_size())
-        eye, backward, right, up, frame = self.camera()
-        eye_height = (eye.length() - 1) * self.world.radius_km
+        if self.flight:
+            frame = self.flight.frame
+            forward, right, up = self.flight.view()
+            backward = -forward
+            clearance = self.flight.clearance
+            eye_height = self.flight.altitude
+            eye = frame[0] * clearance
+        else:
+            eye, backward, right, up, frame = self.camera()
+            clearance = self.clearance
+            eye_height = (eye.length() - 1) * self.world.radius_km
         if eye_height < 0:
             self.gl.clear(0.012, 0.21, 0.30)
         else:
             self.gl.clear(0.043, 0.059, 0.085)
-        self.gl.enable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
-        outward, _, north = frame
-        light = (outward - right * 1.1 + north * 0.85).normalize()
-        # Use the surface point as the origin of the detailed mesh.
+        outward, east, north = frame
+        light = (outward - east * 1.1 + north * 0.85).normalize()
         looking_up = self.look_up and eye_height < 0
-        if looking_up:
+        if self.flight:
+            near, far = min(0.02, clearance * 0.04), 2 * self.world.radius_km
+            if eye_height >= 0:
+                self.globe.draw_sky(outward, forward, right * (self.width * self.pixel_scale / 2),
+                                    up * (self.height * self.pixel_scale / 2), light)
+        elif looking_up:
             backward = -outward
             up = north
             near, far = 0.0000001, 4
-        elif self.clearance < LOCAL_RANGE_KM:
-            eye = backward * self.clearance
-            near, far = self.clearance * 0.04, self.clearance * 12
+        elif clearance <= LOCAL_RANGE_KM:
+            eye = backward * clearance
+            near, far = clearance * 0.04, clearance * 12
         else:
-            near, far = min(0.01, self.clearance / self.world.radius_km * 0.04), 20
+            near, far = min(0.01, clearance / self.world.radius_km * 0.04), 20
+        self.gl.enable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
         view = Mat4.look_at(eye, eye - backward, up)
         fov = 2 * degrees(atan(self.height * self.pixel_scale / 2))
         projection = Mat4.perspective_projection(self.width / self.height, near, far, fov)
-        self.globe.draw(projection @ view, eye, light, frame, self.clearance,
-                        eye_height, monotonic() - self.started, looking_up)
+        self.globe.draw(projection @ view, eye, light, frame, clearance,
+                        eye_height, monotonic() - self.started, looking_up, self.flight)
         self.gl.disable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
+        self.draw_labels(eye_height, looking_up)
 
+    def draw_labels(self, eye_height, looking_up):
         self.header.y = self.height - self.header.height
         self.header.width = self.footer.width = self.width
         self.header.draw()
@@ -101,19 +150,29 @@ class Viewer(pyglet.window.Window):
         title = "Rocky world"
         if eye_height < 0:
             title = f"Underwater   {abs(eye_height) * 1000:,.0f} m deep"
-        elif self.clearance < LOCAL_RANGE_KM:
+        elif self.flight or self.clearance <= LOCAL_RANGE_KM:
             title = f"Altitude   {eye_height * 1000:,.0f} m"
         if title != self.title.text:
             self.title.text = title
-        controls = ("Hold right mouse to look up     ·     Scroll to dive or rise     ·     R to reset"
-                    if eye_height < 0 else "Drag to rotate     ·     Scroll to zoom or dive     ·     R to reset")
+        if self.flight:
+            controls = "Mouse to look   ·   WASD to move   ·   Q/E down/up   ·   Shift faster   ·   F or Esc to exit"
+        elif eye_height < 0:
+            controls = "Hold right mouse to look up   ·   Scroll to dive or rise   ·   F for free camera   ·   R to reset"
+        elif self.clearance <= LOCAL_RANGE_KM:
+            controls = "Drag to rotate   ·   Scroll to zoom or dive   ·   F for free camera   ·   R to reset"
+        else:
+            controls = "Drag to rotate   ·   Scroll to zoom or dive   ·   R to reset"
         if self.controls.text != controls:
             self.controls.text = controls
         self.title.position = (20, self.height - 27, 0)
         self.stats.position = (self.width - self.stats.content_width - 20, self.height - 25, 0)
         self.readout.position = (self.width // 2, 41, 0)
         self.controls.position = (self.width // 2, 15, 0)
-        readout = "Water surface" if looking_up else self.inspect()
+        if self.flight:
+            readout = (f"Free camera    ·    {self.flight.clearance * 1000:,.0f} m above rock"
+                       f"    ·    Scroll for speed  {self.flight.speed * 1000:,.0f} m/s")
+        else:
+            readout = self.hint or ("Water surface" if looking_up else self.inspect())
         if readout != self.readout.text:
             self.readout.text = readout
         for label in (self.title, self.stats, self.readout, self.controls):
@@ -157,6 +216,10 @@ class Viewer(pyglet.window.Window):
         return f"{latitude:+.2f}° lat    {longitude:+.2f}° lon    {height}"
 
     def on_mouse_motion(self, x, y, dx, dy):
+        if self.flight:
+            self.flight.turn(dx, dy)
+            return
+        self.hint = ""
         if self.pointer != (x, y):
             self.zoom_target = None
         self.pointer = (x, y)
@@ -167,7 +230,7 @@ class Viewer(pyglet.window.Window):
         self.zoom_target = None
 
     def on_mouse_press(self, x, y, button, modifiers):
-        if button == mouse.RIGHT:
+        if button == mouse.RIGHT and not self.flight:
             self.look_up = True
 
     def on_mouse_release(self, x, y, button, modifiers):
@@ -175,6 +238,9 @@ class Viewer(pyglet.window.Window):
             self.look_up = False
 
     def on_mouse_drag(self, x, y, dx, dy, buttons, modifiers):
+        if self.flight:
+            self.flight.turn(dx, dy)
+            return
         self.pointer = (x, y)
         self.zoom_target = None
         if buttons & mouse.LEFT:
@@ -183,6 +249,10 @@ class Viewer(pyglet.window.Window):
             self.latitude = max(-pi / 2, min(pi / 2, self.latitude - dy * speed))
 
     def on_mouse_scroll(self, x, y, scroll_x, scroll_y):
+        if self.flight:
+            self.flight.adjust_speed(scroll_y)
+            return
+        self.hint = ""
         if self.pointer != (x, y) or scroll_y < 0:
             self.zoom_target = None
         self.pointer = (x, y)
@@ -201,8 +271,25 @@ class Viewer(pyglet.window.Window):
     def on_key_press(self, symbol, modifiers):
         if symbol == key.R:
             self.reset_view()
+        elif self.flight:
+            if symbol in (key.F, key.ESCAPE):
+                self.end_flight()
+            else:
+                self.pressed.add(symbol)
+        elif symbol == key.F:
+            self.start_flight()
         else:
             super().on_key_press(symbol, modifiers)
+
+    def on_key_release(self, symbol, modifiers):
+        self.pressed.discard(symbol)
+
+    def on_deactivate(self):
+        self.end_flight()
+
+    def on_close(self):
+        self.end_flight()
+        super().on_close()
 
 
 if __name__ == "__main__":

@@ -5,6 +5,10 @@ from math import atan2, hypot, pi
 import numpy as np
 
 
+# Grain frequency, color channel and displacement in kilometers.
+ROCK_DETAIL = ((0.018, 0, 0.32), (0.11, 1, 0.065), (0.9, 2, 0.009), (6.0, 0, 0.0011))
+
+
 def noise(grid, x, y, z):
     """Smoothly interpolate a repeating 3D grid of random heights."""
     indices = []
@@ -43,6 +47,7 @@ class Terrain:
         z = np.cos(latitude) * np.cos(longitude)
         self.directions = np.stack((x, y, z), axis=-1)
 
+        self.grain = np.random.default_rng(seed).integers(0, 256, (64, 64, 64, 3), dtype=np.uint8)
         grid = np.random.default_rng(seed).standard_normal((64, 64, 64))
 
         def sample(frequency):
@@ -68,3 +73,18 @@ class Terrain:
         edge = self.heights[j:j + 2, left] * (1 - fraction)
         edge += self.heights[j:j + 2, right] * fraction
         return float(edge[0] + (edge[1] - edge[0]) * (v - j))
+
+    def detailed_elevation(self, direction, radius_km):
+        """Sample the same repeating, trilinear rock texture as the close-up mesh."""
+        height = self.elevation_at(*direction)
+        size = self.grain.shape[0]
+        for frequency, channel, amplitude in ROCK_DETAIL:
+            coords = np.asarray(direction) * (radius_km * frequency * size) - 0.5
+            cell = np.floor(coords).astype(int)
+            u, v, w = coords - cell
+            x, y, z = cell % size
+            values = self.grain[np.ix_([z, (z + 1) % size], [y, (y + 1) % size],
+                                       [x, (x + 1) % size])][..., channel]
+            sample = np.array([1 - w, w]) @ (values @ [1 - u, u]) @ [1 - v, v]
+            height += amplitude * (sample / 255 - 0.5)
+        return float(height)
