@@ -1,7 +1,14 @@
-"""Concentric spherical shells, measured in kilometers from the surface."""
+"""Rocky world geometry and gravity. Distances are in kilometers."""
 
 from dataclasses import dataclass
+from functools import cached_property
 from math import hypot, isfinite
+
+from terrain import Terrain
+
+
+# Standard gravity in m/s², https://physics.nist.gov/cgi-bin/cuu/Value?gn
+EARTH_GRAVITY = 9.80665
 
 
 @dataclass(frozen=True)
@@ -25,14 +32,32 @@ class World:
         Layer("Upper core", 720),
         Layer("Lower core", 480),
     )
+    seed: int = 42
+    surface_gravity: float = 1.3 * EARTH_GRAVITY
 
     def __post_init__(self):
         if not self.layers or not isfinite(self.radius_km):
             raise ValueError("A world needs layers and a finite radius")
+        if not isfinite(self.surface_gravity) or self.surface_gravity <= 0:
+            raise ValueError("Surface gravity must be finite and positive")
 
     @property
     def radius_km(self) -> float:
+        """Reference radius at zero elevation."""
         return sum(layer.thickness_km for layer in self.layers)
+
+    @cached_property
+    def terrain(self) -> Terrain:
+        return Terrain(self.seed)
+
+    def gravity_at(self, x: float, y: float, z: float) -> tuple[float, float, float]:
+        """Acceleration toward the center in m/s², using a uniform spherical mass."""
+        distance = hypot(x, y, z)
+        if distance == 0:
+            return (0.0, 0.0, 0.0)
+        ratio = distance / self.radius_km
+        strength = self.surface_gravity * (ratio if ratio < 1 else ratio ** -2)
+        return tuple(-strength * component / distance for component in (x, y, z))
 
     def layer_at_depth(self, depth_km: float) -> Layer:
         """A shared boundary belongs to the deeper layer."""
@@ -46,6 +71,10 @@ class World:
         return self.layers[-1]
 
     def layer_at(self, x: float, y: float, z: float) -> Layer | None:
-        """Look up a point relative to the center. Outside the sphere returns None."""
-        depth = self.radius_km - hypot(x, y, z)
-        return self.layer_at_depth(depth) if depth >= 0 else None
+        """The terrain changes the upper crust. Deeper boundaries stay spherical."""
+        distance = hypot(x, y, z)
+        depth = self.radius_km - distance
+        if depth >= self.layers[0].thickness_km:
+            return self.layer_at_depth(depth)
+        elevation = self.terrain.elevation_at(x, y, z)
+        return self.layers[0] if distance <= self.radius_km + elevation else None

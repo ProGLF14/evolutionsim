@@ -3,30 +3,36 @@ My evolution simulator
 
 ## Rocky world
 
-The world is a sphere with six concentric layers. From the surface inward, they are the upper crust, lower crust, upper mantle, lower mantle, upper core, and lower core. The default radius is 3,000 km. The crust is deliberately thick so you can see both layers in the cutaway.
+The world has a 3,000 km reference radius and a rocky surface with basins, plateaus, and mountain ranges. The terrain comes from 3D noise sampled on a sphere. The default seed of 42 produces elevations from about −7,672 m to +8,600 m. Change `World(seed=42)` to another nonnegative integer seed to generate a different landscape.
+
+The six layers run from the upper crust through the lower crust, upper mantle, lower mantle, upper core, and lower core. Terrain changes the thickness of the upper crust. The deeper boundaries stay spherical.
 
 ## Run the viewer
 
-Use Python 3.10 or newer with Tkinter installed. Run these commands from the repository directory.
+Use Python 3.10 or newer and a graphics driver with OpenGL 3.3 support. Run these commands from the repository directory.
 
 ```sh
 python -m pip install -r requirements.txt
 python main.py
 ```
 
-Move the pointer over the cutaway to see the depth below the surface and highlight the corresponding layer. The rocky side shows the surface at zero depth. Press Space or click the button to switch between the cutaway and the full globe.
+Drag with the left mouse button to rotate the globe, scroll to zoom, and press **R** to reset the view. Hover over the surface to read latitude, longitude, and elevation in meters relative to the reference radius. Blue-gray rock marks low basins. Tan, rust, and pale rock mark progressively higher ground.
 
 ## Use the world in Python
 
-The model in `world.py` uses only the standard library. Coordinates are in kilometers relative to the center.
+Coordinates are in kilometers relative to the center. The positive Y axis points north and the positive Z axis points toward the equator at zero longitude.
 
 ```python
 from world import World
 
-world = World()
+world = World(seed=42)
+print(world.terrain.elevation_at(0, 0, 1))  # Elevation in km
+print(world.gravity_at(0, 0, 3000))         # Acceleration vector in m/s²
 print(world.layer_at_depth(120).name)  # Lower crust
 print(world.layer_at(0, 0, 0).name)    # Lower core
 print(world.layer_at(3100, 0, 0))      # None, outside the sphere
 ```
 
-To change the size of the world, edit the six thicknesses in `World.layers`. The radius is their sum. A point exactly on a shared boundary belongs to the deeper layer.
+The reference radius is the sum of the six thicknesses in `World.layers`. The `layer_at_depth` method measures depth from that radius. The `layer_at` method accounts for terrain and returns `None` above the local surface. A shared boundary belongs to the deeper layer.
+
+Gravity points toward the center. At zero elevation it is 12.748645 m/s², or 1.3 times [standard Earth gravity](https://physics.nist.gov/cgi-bin/cuu/Value?gn). The model assumes a uniform spherical mass. Gravity decreases with the square of distance above the reference radius and falls linearly to zero toward the center.
