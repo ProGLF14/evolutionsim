@@ -3,6 +3,17 @@
 import moderngl
 
 
+SURFACE_MAP = """
+uniform sampler2D hydrology;
+vec2 surface_water(vec3 p) {
+    vec2 uv = vec2(atan(p.x, p.z) / 6.2831853 + 0.5,
+                   asin(clamp(p.y, -1.0, 1.0)) / 3.14159265 + 0.5);
+    vec2 size = vec2(textureSize(hydrology, 0));
+    uv = (uv * vec2(size.x, size.y - 1.0) + 0.5) / size;
+    return textureLod(hydrology, uv, 0.0).rg;
+}
+"""
+
 RAY_VERTEX_SHADER = """
 #version 330
 uniform vec3 forward;
@@ -19,6 +30,7 @@ void main() {
 
 WEATHER_SHADER = """
 #version 330
+""" + SURFACE_MAP + """
 uniform sampler3D grain;
 uniform vec3 eye_km;
 uniform vec3 light;
@@ -112,7 +124,7 @@ void main() {
         depth = clip_km.y * (1.0 - clip_km.x / max(z, clip_km.x)) / (clip_km.y - clip_km.x);
     }
     if (below && altitude < 4.9 && dot(outward, ray) < 0.98) {
-        float shower = smoothstep(0.29, 0.48, clouds(outward) + 0.45 * local_clouds(outward));
+        float shower = surface_water(outward).x / 30.0;
         float drop = shower * rain(ray, outward) * 0.46;
         if (drop > 0.005) {
             // Blend rain over clouds only when the sky is in front of the terrain.
@@ -136,6 +148,7 @@ class Weather:
         self.program = context.program(vertex_shader=RAY_VERTEX_SHADER, fragment_shader=WEATHER_SHADER)
         self.program["radius"].value = radius_km
         self.program["grain"].value = 0
+        self.program["hydrology"].value = 2
         self.screen = context.vertex_array(self.program, [])
 
     def draw(self, eye_km, forward, right, up, light, clip_km, time):

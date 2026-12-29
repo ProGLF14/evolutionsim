@@ -5,9 +5,13 @@ My evolution simulator
 
 The world has a 3,000 km reference radius and a rocky surface with basins, plateaus, and mountain ranges. The terrain comes from 3D noise sampled on a sphere. The default seed of 42 produces elevations from about −6,958 m to +7,584 m. Change `World(seed=42)` to another nonnegative integer seed to generate a different landscape.
 
-Water fills basins up to zero elevation. Small enclosed pools become low coastal plains. The land and seabed are bare reddish-brown rock. The six layers run from the upper crust through the lower crust, upper mantle, lower mantle, upper core, and lower core. Terrain changes the thickness of the upper crust. The deeper boundaries stay spherical.
+Water initially fills basins up to zero elevation. Small enclosed pools become low coastal plains. The land and seabed are bare reddish-brown rock. The six layers run from the upper crust through the lower crust, upper mantle, lower mantle, upper core, and lower core. Terrain changes the thickness of the upper crust. The deeper boundaries stay spherical.
 
-Cloud bands drift around the planet at 5 km above sea level. Fly below dense clouds to see rain. Weather is visual and does not change the water level or terrain.
+## Rain and surface water
+
+Cloud bands drift around the planet at 5 km above the reference radius. Rain wets and darkens the rock, collects in depressions, and drains downhill. Water evaporates at up to 0.8 mm per simulated hour. Rain falling on the ocean and runoff reaching it raise sea level. The orbit view shows the change in sea level in millimeters.
+
+The model advances 15 simulated minutes per second on a 256 × 129 grid. It uses a prescribed rainfall field of up to 30 mm/h. The atmosphere supplies rain and receives evaporated water without tracking its own water inventory. The grid stores average surface water depths. The close-up puddles and ripples show that water at finer scales.
 
 ## Run the viewer
 
@@ -34,6 +38,14 @@ Zoom to within 40 km of the ground or seabed, then press **F**. The camera can f
 - Scroll to adjust the flight speed. Hold **Shift** for four times the displayed speed.
 - Press **F** or **Esc** to return to the globe view at your current location. Press **R** to reset the view.
 
+## Microscope
+
+Point at a location and keep scrolling in past the close-up view, or press **M** to jump directly to a 1 mm field of view. In free camera mode, **M** selects the rock under the center of the view, or the ground below you when looking away from the surface.
+
+Scroll down to a field width of 10 µm and drag to pan. The scale bar shows the distance across the sample. Use **E** to raise the focal plane into water and **Q** to move it back toward the rock. Press **M** or **Esc** to return to the same location in the globe view.
+
+The microscope draws procedural mineral grains and suspended particles. It uses the selected surface location, local offsets in meters, and height above the bed as coordinates for future life. The world currently contains no cells.
+
 ## Use the world in Python
 
 Coordinates are in kilometers relative to the center. The positive Y axis points north and the positive Z axis points toward the equator at zero longitude.
@@ -42,8 +54,10 @@ Coordinates are in kilometers relative to the center. The positive Y axis points
 from world import World
 
 world = World(seed=42)
+world.advance(1)                          # One second of viewing, 15 simulated minutes
+print(world.water_cycle.at((0, 0, 1)))     # Rain in mm/h and retained water in mm
 print(world.terrain.elevation_at(0, 0, 1))  # Elevation in km
-print(world.water_depth_km(0, 0, 1))       # Water depth in km, zero on land
+print(world.water_depth_km(0, 0, 1))       # Ocean depth or rainwater depth in km
 print(world.gravity_at(0, 0, 3000))         # Acceleration vector in m/s²
 print(world.layer_at_depth(120).name)  # Lower crust
 print(world.layer_at(0, 0, 0).name)    # Lower core

@@ -85,14 +85,18 @@ class Terrain:
 
     def elevation_at(self, x: float, y: float, z: float) -> float:
         """Interpolate the elevation in km along a direction from the center."""
-        rows, columns = self.heights.shape
+        return self.interpolate(self.heights, x, y, z)
+
+    @staticmethod
+    def interpolate(values, x, y, z):
+        rows, columns = values.shape
         u = (atan2(x, z) / (2 * pi) + 0.5) * columns
         v = (atan2(y, hypot(x, z)) / pi + 0.5) * (rows - 1)
         i, j = int(u), min(int(v), rows - 2)
         left, right = i % columns, (i + 1) % columns
         fraction = u - i
-        edge = self.heights[j:j + 2, left] * (1 - fraction)
-        edge += self.heights[j:j + 2, right] * fraction
+        edge = values[j:j + 2, left] * (1 - fraction)
+        edge += values[j:j + 2, right] * fraction
         return float(edge[0] + (edge[1] - edge[0]) * (v - j))
 
     def detailed_elevation(self, direction, radius_km):

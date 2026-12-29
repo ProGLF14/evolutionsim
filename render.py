@@ -5,7 +5,7 @@ import numpy as np
 
 from flight import LOCAL_RANGE_KM
 from terrain import ROCK_DETAIL
-from weather import RAY_VERTEX_SHADER, Weather
+from weather import RAY_VERTEX_SHADER, SURFACE_MAP, Weather
 
 SKY_FRAGMENT_SHADER = """
 #version 330
@@ -29,6 +29,8 @@ VERTEX_SHADER = """
 #version 330
 uniform mat4 projection_view;
 uniform bool water;
+uniform float sea_level;
+uniform float radius;
 in vec3 position;
 in vec3 normal;
 in float elevation;
@@ -37,7 +39,7 @@ out vec3 surface_normal;
 out float height;
 
 void main() {
-    point = water ? normalize(position) : position;
+    point = water ? normalize(position) * (1.0 + sea_level / radius) : position;
     surface_normal = normal;
     height = elevation;
     gl_Position = projection_view * vec4(point, 1.0);
@@ -46,6 +48,7 @@ void main() {
 
 LOCAL_VERTEX_SHADER = """
 #version 330
+uniform float sea_level;
 uniform mat4 projection_view;
 uniform sampler2D elevations;
 uniform sampler3D grain;
@@ -94,7 +97,7 @@ void main() {
     height += detail * (flying ? relief : clamp(relief, -0.09 * span, 0.09 * span));
     // Project relative to the selected ground point, in kilometers. This
     // preserves meter-scale detail even when the planet is thousands of km wide.
-    float altitude = water ? 0.0 : height;
+    float altitude = water ? sea_level : height;
     float distance = length(center * radius + delta.x * east + delta.y * north);
     float scale = (radius + altitude) / distance;
     float drop = dot(delta, delta) * scale / (radius + distance);
@@ -109,6 +112,8 @@ void main() {
 
 FRAGMENT_SHADER = """
 #version 330
+""" + SURFACE_MAP + """
+uniform float sea_level;
 uniform vec3 eye;
 uniform vec3 light;
 uniform sampler3D grain;
@@ -129,6 +134,7 @@ void main() {
     vec3 view = normalize(eye - point);
     vec3 km = local ? origin + point : point * radius;
     vec3 radial = normalize(km);
+    vec2 wet = surface_water(radial);
     float distance_km = length(eye - point) * (local ? 1.0 : radius);
     float closeup = 1.0 - smoothstep(2.0, 120.0, clearance);
     float fog = flying ? 1.0 - exp(-distance_km / (5.0 + 1.4 * clearance)) : 0.0;
@@ -142,9 +148,11 @@ void main() {
     vec3 detail = coarse + medium * 0.8 + fine * 0.65 + chips * 0.45 + grit * 0.32 + sand * 0.24;
 
     if (water) {
-        if (height >= 0.0) discard;
+        if (height >= sea_level) discard;
         vec3 ripples = texture(grain, km * 1.7 + vec3(time * 0.06, 0, 0)).rgb - 0.5;
-        vec3 waves = normalize(radial + 0.16 * (fine + ripples + grit * 0.55));
+        vec3 rain = texture(grain, km * 15.0 + vec3(time * 0.5, 0, 0)).rgb - 0.5;
+        vec3 waves = normalize(radial + 0.16 * (fine + ripples + grit * 0.55)
+                               + 0.3 * rain * wet.x / 30.0);
         float facing = abs(dot(view, waves));
         float reflection = pow(1.0 - facing, 4.0);
         float sparkle = pow(max(0.0, dot(reflect(-light, waves), view)), 70.0);
@@ -158,7 +166,7 @@ void main() {
             color = vec4(mix(ceiling, vec3(0.012, 0.21, 0.30), mist), 1.0);
             return;
         }
-        float depth = smoothstep(0.0, 4.0, -height);
+        float depth = smoothstep(0.0, 4.0, sea_level - height);
         vec3 sea = mix(vec3(0.035, 0.52, 0.57), vec3(0.012, 0.13, 0.26), depth);
         sea *= 0.4 + 0.7 * max(dot(radial, light), 0.0);
         sea += vec3(0.34, 0.49, 0.57) * reflection + sparkle * 0.7;
@@ -183,6 +191,15 @@ void main() {
     float sun = max(dot(n, light), 0.0);
     float edge = pow(1.0 - max(dot(view, radial), 0.0), 4.0);
     vec3 lit = rock * (0.13 + 1.05 * sun) + edge * vec3(0.12, 0.14, 0.16);
+    if (height >= sea_level) {
+        // Rain darkens the bedrock. Excess water collects in low spots.
+        float damp = smoothstep(0.0, 3.0, wet.y);
+        float pool = smoothstep(2.0, 14.0, wet.y - 16.0 * (0.5 + fine.x));
+        float sheen = pow(max(0.0, dot(reflect(-light, n), view)), 20.0);
+        lit *= 1.0 - 0.42 * damp;
+        lit += damp * sheen * vec3(0.48, 0.53, 0.57);
+        lit = mix(lit, vec3(0.05, 0.19, 0.24) + vec3(0.13) * sheen, pool * 0.85);
+    }
     if (eye_height < 0.0) {
         // Underwater, distant rock fades into blue water. Keep the nearby bed visible.
         float haze = 1.0 - exp(-0.24 * distance_km);
@@ -238,9 +255,13 @@ class Globe:
         grain = world.terrain.grain
         self.grain = context.texture3d((64, 64, 64), 3, grain.tobytes())
         self.grain.build_mipmaps()
+        self.surface_map = context.texture(world.water_cycle.land.shape[::-1], 2, dtype="f4")
+        self.surface_map.repeat_y = False
+        self.update_water()
         self.local_program["layers"].write(np.array(ROCK_DETAIL, dtype="f4").tobytes())
         for program in (self.program, self.local_program):
             program["grain"].value = 0
+            program["hydrology"].value = 2
             program["radius"].value = world.radius_km
         self.program["local"].value = False
         self.local_program["local"].value = True
@@ -265,6 +286,11 @@ class Globe:
             context.buffer(triangles(len(axis), len(axis), wrap=False).tobytes()),
         )
 
+    def update_water(self):
+        cycle = self.world.water_cycle
+        data = np.stack((cycle.rain_mm_h, cycle.water_mm), axis=-1).astype("f4")
+        self.surface_map.write(data.tobytes())
+
     def draw_sky(self, outward, forward, right, up, light):
         for name, value in zip(("outward", "forward", "right", "up", "light"),
                                (outward, forward, right, up, light)):
@@ -274,6 +300,7 @@ class Globe:
     def draw(self, projection_view, eye, light, frame, clearance, eye_height, time, looking_up,
              flight=None):
         self.grain.use(location=0)
+        self.surface_map.use(location=2)
         if flight is not None or (clearance <= LOCAL_RANGE_KM and not looking_up):
             program, surface = self.local_program, self.patch
             self.elevations.use(location=1)
@@ -289,6 +316,7 @@ class Globe:
         program["eye"].value = tuple(eye)
         program["light"].value = tuple(light)
         program["clearance"].value = clearance
+        program["sea_level"].value = self.world.sea_level_km
         program["eye_height"].value = eye_height
         program["time"].value = time
         program["flying"].value = flight is not None

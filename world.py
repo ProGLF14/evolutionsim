@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from math import hypot, isfinite
 
+from hydrology import WaterCycle
 from terrain import Terrain
 
 
@@ -50,9 +51,23 @@ class World:
     def terrain(self) -> Terrain:
         return Terrain(self.seed)
 
+    @cached_property
+    def water_cycle(self) -> WaterCycle:
+        return WaterCycle(self.terrain, self.radius_km)
+
+    def advance(self, seconds):
+        self.water_cycle.advance(seconds)
+
+    @property
+    def sea_level_km(self):
+        return self.water_cycle.sea_level_mm / 1_000_000
+
     def water_depth_km(self, x: float, y: float, z: float) -> float:
-        """Water fills the space between the rock and zero elevation."""
-        return max(0.0, -self.terrain.elevation_at(x, y, z))
+        """Depth of the ocean or the local rain film over the rock."""
+        ground = self.terrain.elevation_at(x, y, z)
+        if ground < self.sea_level_km:
+            return self.sea_level_km - ground
+        return self.water_cycle.at((x, y, z))[1] / 1_000_000
 
     def gravity_at(self, x: float, y: float, z: float) -> tuple[float, float, float]:
         """Acceleration toward the center in m/s², using a uniform spherical mass."""
