@@ -9,8 +9,7 @@ from pyglet.math import Mat4, Vec3
 from pyglet.window import key, mouse
 
 from cells import FEEDER
-from creatures import CreatureRenderer
-from evolution import SHORE_LENGTH_M
+from evolution import Multicellular
 from flight import Flight, LOCAL_RANGE_KM
 from microscope import Microscope, MicroscopeRenderer, distance_label
 from render import Globe
@@ -28,10 +27,10 @@ class Viewer(pyglet.window.Window):
         self.gl = moderngl.create_context()
         self.globe = Globe(self.gl, world)
         self.micro_renderer = MicroscopeRenderer(self.gl)
-        self.creature_renderer = CreatureRenderer(self.gl, world)
         self.timeline = Timeline()
         self.watched = None
         self.following = False
+        self.study_stage = None
         self.shore = None
         self.orbit_angle = 0.0
         self.camera_zoom = 1.0
@@ -83,8 +82,10 @@ class Viewer(pyglet.window.Window):
             self.globe.update_terrain()
             if self.flight:
                 self.flight.update_ground()
-            if self.shore is not None and self.world.terrain.elevation_at(*self.shore) < self.world.sea_level_km:
-                self.shore = None
+            if self.shore is not None:
+                dry = self.world.terrain.elevation_at(*self.shore) > self.world.sea_level_km + 0.1
+                if not dry or self.world.water_cycle.at(self.shore)[1] > 4:
+                    self.shore = None
         if last_tick != self.world.water_cycle.time:
             self.globe.update_water()
 
@@ -153,8 +154,9 @@ class Viewer(pyglet.window.Window):
         self.scope = Microscope(self.world, target, width_m)
         if self.scope.colony:
             self.watched = self.scope.colony
+        if self.scope.colony_center and hypot(*self.scope.colony_center[:2]) < 0.45:
+            self.scope.height_m = float(self.scope.colony_center.z)
         if self.vent_target:
-            self.scope.height_m = self.vent_target.height_m
             self.vent_target = None
         self.look_up = False
         self.zoom_target = None
@@ -248,9 +250,13 @@ class Viewer(pyglet.window.Window):
                 self.mutation.text = f"{species} G{generation}   ·   {trait} {change:+.1f}%"
                 self.mutation.position = (20, self.height - 160, 0)
             linked = sum(bool(cell.partners) for cell in scope.colony.cells)
-            self.bands.text = f"Linked cells  {linked}"
+            groups = len(scope.colony.ecosystem.groups)
+            self.bands.text = f"Linked  {linked}    ·    Groups  {groups}"
+            self.events.text = (f"Births  {scope.colony.births}   ·   Eaten  {scope.colony.meals}"
+                                f"   ·   Bodies  {len(scope.colony.bodies)}")
             self.bands.position = (20, self.height - 137, 0)
-            self.colony_panel.width = max(174, self.mutation.content_width + 20) if mutation else 174
+            self.colony_panel.width = max(self.events.content_width, self.bands.content_width,
+                                          self.mutation.content_width if mutation else 0) + 20
             self.colony_panel.height = 126 if mutation else 102
             self.colony_panel.y = self.height - 51 - self.colony_panel.height
             self.colony_panel.draw()
@@ -259,7 +265,6 @@ class Viewer(pyglet.window.Window):
             self.hunter_count.text = f"Hunters  {hunters}"
             self.feeder_count.position = (20, self.height - 66, 0)
             self.hunter_count.position = (20, self.height - 89, 0)
-            self.events.text = f"Births  {scope.colony.births}    ·    Eaten  {scope.colony.meals}"
             self.events.position = (20, self.height - 113, 0)
             self.feeder_count.draw()
             self.hunter_count.draw()
@@ -328,17 +333,31 @@ class Viewer(pyglet.window.Window):
 
     def on_draw(self):
         self.gl.viewport = (0, 0, *self.get_framebuffer_size())
-        lineage = self.watched.ecosystem.largest if self.watched else None
-        if self.following and lineage:
+        subject = self.watched.ecosystem.largest if self.watched else None
+        if self.following:
+            subject = self.study_subject()
+        if self.following and subject and not isinstance(subject, Multicellular):
             self.scope = None
-            self.draw_creature(lineage)
+            self.draw_growth(subject)
         elif self.scope:
+            if self.following and subject:
+                center = np.asarray(self.scope.colony_center) + subject.center_um * 1e-6
+                self.scope.x_m, self.scope.y_m, self.scope.height_m = map(float, center)
             self.draw_scope()
         else:
             self.draw_world()
-        self.timeline.draw(self.width, self.world.time, lineage)
+        self.timeline.draw(self.width, self.world.time, subject)
 
-    def follow_creature(self):
+    def study_subject(self):
+        ecosystem = self.watched.ecosystem
+        if self.study_stage == Multicellular.stage:
+            return max(ecosystem.groups, key=lambda group: len(group.members), default=None)
+        if self.study_stage:
+            return ecosystem.growth[self.study_stage]
+        return ecosystem.largest
+
+    def follow_life(self):
+        current = self.study_subject() if self.following else None
         if self.scope:
             self.end_scope()
         if self.flight:
@@ -350,9 +369,17 @@ class Viewer(pyglet.window.Window):
         self.shore = None
         self.camera_zoom = 1
         self.orbit_angle = 0
-        if self.watched.ecosystem.largest is None:
+        self.study_stage = None
+        if current:
+            ecosystem = self.watched.ecosystem
+            stages = list(ecosystem.growth)
+            if ecosystem.groups:
+                stages.insert(0, Multicellular.stage)
+            self.study_stage = stages[(stages.index(current.stage) + 1) % len(stages)]
+        subject = self.study_subject()
+        if subject is None or isinstance(subject, Multicellular):
             self.vent_target = self.watched.vent
-            self.start_scope(0.001)
+            self.start_scope(0.00045)
         else:
             self.vent_target = None
         self.following = True
@@ -361,61 +388,61 @@ class Viewer(pyglet.window.Window):
         terrain = self.world.terrain
         # Select a low, dry patch near the ancestral vent.
         level = self.world.sea_level_km
-        candidates = terrain.directions[(terrain.heights > level + 0.015) & (terrain.heights < level + 0.15)]
+        # Allow for the extra close-up rock relief and avoid flooded rain basins.
+        heights = terrain.heights[::4, ::4]
+        dry = (heights > level + 0.10) & (self.world.water_cycle.water_mm < 4)
+        candidates = self.world.water_cycle.directions[dry & (heights < level + 0.4)]
+        if not len(candidates):
+            candidates = self.world.water_cycle.directions[dry]
         if not len(candidates):
             candidates = terrain.directions[terrain.heights > level]
         if not len(candidates):
             return None
         return Vec3(*map(float, candidates[np.argmax(candidates @ self.watched.vent.direction)]))
 
-    def draw_creature(self, lineage):
-        land = lineage.length_m >= SHORE_LENGTH_M
-        if land and self.shore is None:
+    def draw_growth(self, form):
+        if self.shore is None:
             self.shore = self.find_shore()
-        if land and self.shore is None:
+        if self.shore is None:
             self.hint = "No dry land remains"
             self.following = False
             self.draw_world()
             return
-        outward = self.shore if land else Vec3(*self.watched.vent.direction)
+        outward = self.shore
         self.latitude = atan2(outward.y, hypot(outward.x, outward.z))
         self.longitude = atan2(outward.x, outward.z)
         east = Vec3(cos(self.longitude), 0, -sin(self.longitude))
         north = outward.cross(east)
         frame = (outward, east, north)
         light = (outward - east * 0.65 - north * 0.85).normalize()
-        size = float(lineage.length_m) / 1000
-        distance = size * 2.3 * self.camera_zoom
+        size = float(form.length_m) / 1000
+        distance = size * 2.8 * self.camera_zoom
         right = east * cos(self.orbit_angle) + north * sin(self.orbit_angle)
-        backward = (outward * 0.22 - outward.cross(right)).normalize()
+        backward = (outward * 0.34 - outward.cross(right)).normalize()
         up = backward.cross(right)
-        origin = outward * (0 if land else self.watched.vent.height_m / 1000 + 0.001)
-        target = origin + outward * (0.23 * size)
+        target = outward * (0.48 * size)
         eye = target + backward * distance
         view = Mat4.look_at(eye, target, up)
         fov = 2 * degrees(atan(self.height * self.pixel_scale / 2))
         projection = Mat4.perspective_projection(self.width / self.height,
                                                   distance * 0.01, distance * 80, fov)
         self.gl.clear(0.012, 0.21, 0.30)
-        if land:
-            self.globe.draw_sky(outward, -backward, right * (self.width * self.pixel_scale / 2),
-                                up * (self.height * self.pixel_scale / 2), light)
+        self.globe.draw_sky(outward, -backward, right * (self.width * self.pixel_scale / 2),
+                            up * (self.height * self.pixel_scale / 2), light)
         self.gl.enable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
         self.globe.draw(projection @ view, eye, light, frame, distance,
-                        1 if land else -1, self.world.time, False, creature=True)
-        self.creature_renderer.draw(lineage, projection @ view, frame, light, self.world.time, origin)
+                        1, self.world.time, False, specimen=form)
         self.gl.disable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
         self.header.y = self.height - self.header.height
         self.header.width = self.footer.width = self.width
         self.header.draw()
         self.footer.draw()
-        self.title.text = f"{lineage.stage}    {distance_label(lineage.length_m)}"
+        self.title.text = f"{form.stage}    {distance_label(form.length_m)}"
         self.title.position = (20, self.height - 27, 0)
         self.stats.position = (self.width - self.stats.content_width - 20, self.height - 25, 0)
-        kind = "Feeder" if lineage.kind == FEEDER else "Hunter"
-        self.readout.text = f"{kind} lineage    ·    Generation {lineage.generation}    ·    Population {lineage.population}"
+        self.readout.text = f"Feeder lineage   ·   {form.founder_cells} founding cells   ·   Generation {form.generation}"
         self.readout.position = (self.width // 2, 41 + HEIGHT, 0)
-        self.controls.text = "Drag to orbit   ·   Scroll to zoom   ·   V visit vents   ·   Esc return"
+        self.controls.text = "Drag to orbit   ·   Scroll to zoom   ·   C next stage   ·   Esc return"
         self.controls.position = (self.width // 2, 15 + HEIGHT, 0)
         for label in (self.title, self.stats, self.readout, self.controls):
             label.draw()
@@ -583,7 +610,7 @@ class Viewer(pyglet.window.Window):
 
     def on_mouse_press(self, x, y, button, modifiers):
         if button == mouse.LEFT and y < HEIGHT and x >= self.timeline.stage.x - self.timeline.stage.content_width:
-            self.follow_creature()
+            self.follow_life()
             return
         if button == mouse.LEFT and self.timeline.click(x, y):
             return
@@ -605,6 +632,7 @@ class Viewer(pyglet.window.Window):
             if self.scope.free:
                 self.scope.turn(dx, dy)
             elif buttons & mouse.LEFT:
+                self.following = False
                 self.scope.pan(dx, dy, self.width)
             return
         if self.flight:
@@ -662,7 +690,7 @@ class Viewer(pyglet.window.Window):
         elif symbol == key.V:
             self.visit_vent()
         elif symbol == key.C:
-            self.follow_creature()
+            self.follow_life()
         elif self.following and not self.scope:
             if symbol == key.ESCAPE:
                 self.following = False
@@ -677,6 +705,7 @@ class Viewer(pyglet.window.Window):
             elif self.scope.free:
                 self.pressed.add(symbol)
             elif symbol in (key.Q, key.E):
+                self.following = False
                 self.scope.focus(1 if symbol == key.E else -1)
         elif symbol == key.M:
             self.start_scope(0.001)

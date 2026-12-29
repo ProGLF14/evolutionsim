@@ -1,0 +1,92 @@
+import unittest
+from unittest.mock import Mock
+
+import numpy as np
+
+from cells import Body, Cell, Colony, FEEDER, HUNTER
+from evolution import BUSH, FUNGI, TREE, Ecosystem, MATURATION_SECONDS
+
+
+def cell(x, kind=FEEDER):
+    return Cell(kind, np.array([float(x), 0., 50.]), np.zeros(3), 10, can_band=True)
+
+
+def link(a, b):
+    a.partners.append(b)
+    b.partners.append(a)
+
+
+class EvolutionTest(unittest.TestCase):
+    def test_division_does_not_found_a_lineage(self):
+        colony = Colony(None, 42)
+        parent = cell(0)
+        child = colony.divide(parent)
+        colony.ecosystem.advance(5000, [parent, child], [])
+        self.assertIsNone(colony.ecosystem.largest)
+        self.assertFalse(colony.ecosystem.growth)
+
+    def test_connected_cells_share_energy_and_split(self):
+        ecosystem = Ecosystem(1.3, 42)
+        a, b, c = cell(0), cell(20), cell(40)
+        a.energy = 20
+        link(a, b)
+        link(b, c)
+        ecosystem.advance(MATURATION_SECONDS - 1, [a, b, c], [])
+        self.assertFalse(ecosystem.groups)
+        ecosystem.advance(1, [a, b, c], [])
+        self.assertEqual(ecosystem.largest.members, (a, b, c))
+        self.assertAlmostEqual(a.energy + b.energy + c.energy, 40)
+        self.assertGreater(c.energy, 10)
+        a.unlink(b)
+        ecosystem.advance(1, [a, b, c], [])
+        self.assertEqual(ecosystem.largest.members, (b, c))
+        b.unlink(c)
+        ecosystem.advance(1, [a, b, c], [])
+        self.assertIsNone(ecosystem.largest)
+
+    def test_hunters_stay_multicellular(self):
+        ecosystem = Ecosystem(1.3, 42)
+        a, b = cell(0, HUNTER), cell(10, HUNTER)
+        link(a, b)
+        ecosystem.advance(50000, [a, b], [])
+        self.assertEqual(ecosystem.largest.stage, "Multicellular")
+        self.assertFalse(ecosystem.growth)
+
+    def test_dead_cells_remain_and_settle_after_extinction(self):
+        vent = Mock(heat_kw=20000)
+        vent.plume_strength.return_value = 1
+        colony = Colony(vent, 42)
+        prey, hunter = cell(0), cell(10, HUNTER)
+        colony.cells = [prey, hunter]
+        colony.step()
+        self.assertEqual(colony.meals, 1)
+        self.assertEqual(len(colony.bodies), 1)
+        hunter.energy = 0
+        colony.step()
+        self.assertEqual(colony.counts(), (0, 0))
+        self.assertEqual([body.kind for body in colony.bodies], [FEEDER, HUNTER])
+        colony.advance(40, accelerated=True)
+        self.assertTrue(all(body.settled for body in colony.bodies))
+        self.assertEqual(len(colony.bodies), 2)
+
+    def test_feeder_branches_and_gravity(self):
+        limits = []
+        for gravity in (1, 1.3):
+            ecosystem = Ecosystem(gravity, 42)
+            a, b = cell(0), cell(20)
+            link(a, b)
+            body = Body(FEEDER, np.array([0., 0., 50.]), 6)
+            body.sink(1, gravity)
+            self.assertAlmostEqual(body.position_um[2], 50 - 8 * gravity)
+            body.sink(10, gravity)
+            ecosystem.advance(2000, [a, b], [body])
+            self.assertEqual(list(ecosystem.growth), [FUNGI])
+            self.assertEqual(body.nutrients, 0)
+            self.assertTrue(body.settled)
+            ecosystem.advance(5000, [a, b], [body])
+            self.assertEqual(list(ecosystem.growth), [FUNGI, BUSH])
+            ecosystem.advance(15000, [a, b], [body])
+            self.assertEqual(list(ecosystem.growth), [FUNGI, BUSH, TREE])
+            self.assertTrue(all(form.founder_cells >= 2 for form in ecosystem.growth.values()))
+            limits.append(ecosystem.growth[TREE].length_m)
+        self.assertAlmostEqual(limits[1] * 1.3, limits[0])

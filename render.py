@@ -5,6 +5,7 @@ import numpy as np
 
 from flight import LOCAL_RANGE_KM
 from terrain import ROCK_DETAIL
+from vegetation import VegetationRenderer
 from vent_render import VentRenderer
 from weather import RAY_VERTEX_SHADER, SURFACE_MAP, Weather
 
@@ -47,27 +48,7 @@ void main() {
 }
 """
 
-LOCAL_VERTEX_SHADER = """
-#version 330
-uniform float sea_level;
-uniform mat4 projection_view;
-uniform sampler2D elevations;
-uniform sampler3D grain;
-uniform vec3 center;
-uniform vec3 east;
-uniform vec3 north;
-uniform float radius;
-uniform float span;
-uniform float ground;
-uniform bool flying;
-uniform bool creature;
-uniform vec3 layers[4];
-uniform bool water;
-in vec2 offset;
-out vec3 point;
-out vec3 surface_normal;
-out float height;
-
+TERRAIN_SHADER = """
 float rock_relief(vec3 km) {
     float relief = 0.0;
     for (int i = 0; i < 4; ++i) {
@@ -85,35 +66,57 @@ float elevation_at(vec3 direction) {
     return texture(elevations, uv).r;
 }
 
+float local_height(vec3 direction) {
+    float bed = elevation_at(direction);
+    float detail = smoothstep(0.0, 0.1, abs(bed));
+    if (!flying) detail *= 1.0 - smoothstep(80.0, 160.0, span);
+    float relief = rock_relief(direction * radius);
+    return bed + detail * (flying || specimen ? relief : clamp(relief, -0.09 * span, 0.09 * span));
+}
+"""
+
+LOCAL_VERTEX_SHADER = """
+#version 330
+uniform float sea_level;
+uniform mat4 projection_view;
+uniform sampler2D elevations;
+uniform sampler3D grain;
+uniform vec3 center;
+uniform vec3 east;
+uniform vec3 north;
+uniform float radius;
+uniform float span;
+uniform float ground;
+uniform bool flying;
+uniform bool specimen;
+uniform vec3 layers[4];
+uniform bool water;
+in vec2 offset;
+out vec3 point;
+out vec3 surface_normal;
+out float height;
+""" + TERRAIN_SHADER + """
 void main() {
     // A dense patch follows the camera, including across the poles and seam.
     vec2 delta = offset * span;
-    if (flying || creature) {
+    if (flying || specimen) {
         // Spread the outer vertices out to the horizon while retaining detail nearby.
         float range = log(1.0 + 0.4 * radius / span);
         delta = sign(offset) * span * (exp(abs(offset) * range) - 1.0);
     }
     vec3 direction = normalize(center + (delta.x * east + delta.y * north) / radius);
-    height = elevation_at(direction);
+    height = local_height(direction);
     // Roughness at scales smaller than the global elevation grid.
     vec3 km = direction * radius;
     float detail = smoothstep(0.0, 0.1, abs(height));
     if (!flying) detail *= 1.0 - smoothstep(80.0, 160.0, span);
-    float relief = rock_relief(km);
-    height += detail * (flying || creature ? relief : clamp(relief, -0.09 * span, 0.09 * span));
     // Project relative to the selected ground point, in kilometers. This
     // preserves meter-scale detail even when the planet is thousands of km wide.
     float altitude = water ? sea_level : height;
     float distance = length(center * radius + delta.x * east + delta.y * north);
     float scale = (radius + altitude) / distance;
     float drop = dot(delta, delta) * scale / (radius + distance);
-    float reference = ground;
-    if (creature) {
-        // Use the identical GPU sample at the animal's feet to avoid a height
-        // mismatch between the CPU and GPU at millimeter scales.
-        float bed = elevation_at(center);
-        reference = bed + smoothstep(0.0, 0.1, abs(bed)) * rock_relief(center * radius);
-    }
+    float reference = specimen ? local_height(center) : ground;
     point = scale * (delta.x * east + delta.y * north) + center * (altitude - reference - drop);
     float step_km = flying ? max(0.001, length(delta) / 24.0) : span / 160.0;
     float dx = rock_relief(km + east * step_km) - rock_relief(km - east * step_km);
@@ -136,7 +139,7 @@ uniform float eye_height;
 uniform bool water;
 uniform bool local;
 uniform bool flying;
-uniform bool creature;
+uniform bool specimen;
 uniform vec3 origin;
 uniform float time;
 uniform sampler2D cover;
@@ -210,6 +213,8 @@ void main() {
         vec2 coordinates = vec2(atan(radial.x, radial.z) / 6.2831853 + 0.5,
                                 asin(clamp(radial.y, -1.0, 1.0)) / 3.14159265 + 0.5);
         float growth = texture(cover, coordinates).r;
+        float fungi = smoothstep(0.1, 0.55, -growth * (1.0 + medium.x + fine.y));
+        lit = mix(lit, vec3(0.65, 0.43, 0.19) * (0.3 + 0.8 * sun), fungi);
         float green = smoothstep(0.24, 0.72, growth + growth * (medium.x + fine.y) * 0.65);
         vec3 plants = mix(vec3(0.09, 0.24, 0.105), vec3(0.39, 0.48, 0.14), coarse.x + 0.5);
         lit = mix(lit, plants * (0.25 + 0.88 * sun) * (1.0 + 0.4 * detail.x), green);
@@ -221,7 +226,7 @@ void main() {
         lit *= 1.0 - 0.42 * damp;
         lit += damp * sheen * vec3(0.48, 0.53, 0.57);
         lit = mix(lit, vec3(0.05, 0.19, 0.24) + vec3(0.13) * sheen, pool * 0.85);
-        if (creature) {
+        if (specimen) {
             float shadow = length(point / clearance * vec3(1.0, 2.6, 0.0));
             lit *= 0.58 + 0.42 * smoothstep(0.025, 0.16, shadow);
         }
@@ -279,6 +284,7 @@ class Globe:
                                        fragment_shader=FRAGMENT_SHADER)
         self.local_program = context.program(vertex_shader=LOCAL_VERTEX_SHADER,
                                              fragment_shader=FRAGMENT_SHADER)
+        self.vegetation = VegetationRenderer(context, TERRAIN_SHADER)
         grain = world.terrain.grain
         self.grain = context.texture3d((64, 64, 64), 3, grain.tobytes())
         self.grain.build_mipmaps()
@@ -335,7 +341,7 @@ class Globe:
         self.sky.render(vertices=3)
 
     def draw(self, projection_view, eye, light, frame, clearance, eye_height, time, looking_up,
-             flight=None, creature=False):
+             flight=None, specimen=None):
         self.grain.use(location=0)
         self.surface_map.use(location=2)
         self.cover.use(location=3)
@@ -347,7 +353,7 @@ class Globe:
             ground = flight.ground if flight else self.world.terrain.elevation_at(*frame[0])
             program["ground"].value = ground
             program["origin"].value = tuple(frame[0] * (self.world.radius_km + ground))
-            program["span"].value = clearance if flight or creature else 4 * clearance
+            program["span"].value = clearance if flight or specimen else 4 * clearance
         else:
             program, surface = self.program, self.surface
         program["projection_view"].value = tuple(projection_view)
@@ -358,12 +364,19 @@ class Globe:
         program["eye_height"].value = eye_height
         program["time"].value = time
         program["flying"].value = flight is not None
-        program["creature"].value = creature
+        program["specimen"].value = specimen is not None
         if not looking_up:
             program["water"].value = False
             surface.render()
-            if program is self.local_program and not creature:
-                self.vent_renderer.draw(projection_view, frame, ground, light, time)
+            if program is self.local_program:
+                if not specimen:
+                    self.vent_renderer.draw(projection_view, frame, ground, light, time)
+                if eye_height >= 0 and clearance < 0.2:
+                    forms = {stage: form for colony in self.world.colonies.values()
+                             for stage, form in colony.ecosystem.growth.items()}
+                    if specimen:
+                        forms[specimen.stage] = specimen
+                    self.vegetation.draw(program, light, forms, specimen)
         if eye_height < 0 and (looking_up or flight):
             program["water"].value = True
             self.context.cull_face = "front"

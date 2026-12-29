@@ -32,13 +32,15 @@ The bottom readout shows the coordinates and ground elevation or total water dep
 
 Use the buttons along the bottom or keys **1–7** for **1×, 2×, 4×, 8×, 50×, 100×, and 1000×**. Press **P** or the pause button to pause and resume. The clock shows elapsed simulation time. Camera movement uses real time. Press **R** to reset the view without restarting the simulation.
 
-Press **C** or click the stage at the right end of the timeline to follow a colony's largest living descendant. If you start from orbit, the viewer selects the nearest vent. You can also select a vent with **V** first. Drag to orbit the creature, scroll to zoom, and use **Esc** to return. The thin line above the controls tracks body length on a logarithmic scale.
+Press **C** or click the stage at the right end of the timeline to follow the most advanced life at a vent. From orbit, the viewer selects the nearest vent. You can also select a vent with **V** first. Press **C** again to cycle through the living groups, fungi, bushes and trees that have developed. Drag to orbit a land specimen, scroll to zoom, and use **Esc** to return. The thin line above the controls tracks size on a logarithmic scale.
 
-The first successful cell division of each type can establish a multicellular branch. Both cells contribute one energy unit. Each branch inherits its founder's traits and must gain enough energy to reproduce. The feeder lineage uses vent energy. The hunter lineage consumes feeders. Larger descendants retain more cells, allowing body size to increase beyond the limits of a single cell.
+Cells that stay connected for five simulated seconds form a multicellular group. Members share energy, including through indirect connections. A group can split if a bond breaks or a member dies. Division produces another cell. Hunters can form groups and remain microscopic.
 
-The simulation uses compressed generations. Descendants progress from attached cells through swimmers and finned animals to shore crawlers. At 2 m they develop dinosaur-like bodies, up to 6 m for feeders and 8 m for hunters. The creature view shows a representative of the lineage. The population counter includes its other members.
+Multicellular feeder groups build up the capacity to establish land lineages. The model compresses dispersal and development into a measure of time spent feeding together. At full activity, fungi can establish after 300 simulated seconds with dead material available, bushes after 1,500 seconds and trees after 4,500 seconds. Smaller groups take longer. Fungi use nutrients from settled bodies. Bushes and trees continue to grow after establishment. Each lineage inherits traits from its founding group and mutates across generations.
 
-The terrain changes every 300 simulation seconds. Regional uplift and erosion from runoff change elevations and coastlines. Green cover spreads across lowlands as feeder descendants grow. The simulation recalculates water drainage on the evolving surface.
+The terrain changes every 300 simulation seconds. Regional uplift and erosion from runoff change elevations and coastlines. Ochre fungal patches and green vegetation spread across lowlands as feeder descendants grow. The simulation recalculates water drainage on the evolving surface.
+
+The growth model scales maximum height inversely with surface gravity. At the default 1.3 g, the tallest trees reach 6 m, with broad crowns and thick trunks. Dead cells settle faster in stronger gravity.
 
 At 50× and above the viewer uses longer steps for cells and rainfall to keep the simulation responsive. The results can differ from a slower run, especially for hunting and survival.
 
@@ -79,6 +81,8 @@ Each founder has a 65% chance of being able to form bonds. When two eligible cel
 
 Hunters strike on contact. A feeder that survives strikes back. Both types gradually recover HP. Hunters gain energy only when they kill and eat a feeder.
 
+Dead cells leave bodies at their last positions, including after a hunt. The bodies sink onto the vent surface and appear as broken brown membranes. Fungi use the organic material and leave the shells behind. The microscope counts bodies separately from living cells.
+
 Both types spend energy to stay alive and move. A cell with enough energy can divide, paying a small cost and splitting its remaining energy between the two cells. Cells die when energy or HP runs out. The counters show the colony's current population, cumulative births, and captures.
 
 Each daughter inherits its parent's type, ability to form bonds, radius, speed, upkeep, and energy efficiency. One of the four numerical traits changes by 1–3% relative to the parent. The model keeps each trait within 30% of its founder value. Size affects capture distance, speed affects movement, upkeep affects survival, and efficiency affects the energy gained from a vent or a meal.
@@ -103,7 +107,9 @@ vent = world.vents[0]
 colony = world.colony_at(vent)
 print(colony.counts())                     # Feeders and hunters
 world.advance(300, accelerated=True)       # Fast-forward the planet and colony
-print(colony.ecosystem.largest)            # Largest surviving multicellular branch
+print(colony.ecosystem.groups)             # Living multicellular groups
+print(colony.ecosystem.growth.keys())      # Established land forms
+print(len(colony.bodies))                  # Cell remains
 print(vent.source_depth_km, vent.heat_kw, vent.chemicals_g_s)
 print(world.vent_field.sample(vent.direction, vent.height_m))  # Fluid at the mouth
 print(world.gravity_at(0, 0, 3000))         # Acceleration vector in m/s²

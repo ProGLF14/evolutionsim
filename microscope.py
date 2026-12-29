@@ -322,6 +322,14 @@ out vec4 color;
 void main() {
     vec2 p = gl_PointCoord * 2.0 - 1.0;
     float r = length(p);
+    if (hp == 0.0) {
+        // Collapsed, torn membranes remain after the organic material is gone.
+        float edge = 0.86 + 0.08 * sin(7.0 * atan(p.y, p.x)) + 0.06 * sin(17.0 * p.x);
+        if (r > edge || (r < 0.65 && p.x + 0.45 * p.y > 0.05)) discard;
+        vec3 husk = mix(vec3(0.38, 0.33, 0.27), vec3(0.78, 0.68, 0.49), reserve);
+        color = vec4(husk * (0.67 + 0.55 * smoothstep(0.55, edge, r)), 1.0);
+        return;
+    }
     if (r > 1.0) discard;
     float z = sqrt(1.0 - r * r);
     vec3 normal = vec3(p, z);
@@ -391,7 +399,7 @@ class MicroscopeRenderer:
         )
 
     def draw_cells(self, scope, matrix):
-        if not scope.colony or not scope.colony.cells:
+        if not scope.colony:
             return
         offset = Vec3(scope.x_m, scope.y_m, scope.height_m)
         origin = np.array(scope.colony_center - offset)
@@ -407,6 +415,15 @@ class MicroscopeRenderer:
                 if partner in centers:
                     links.extend((center, centers[partner]))
             centers[cell] = center
+        for body in scope.colony.bodies:
+            radius = body.radius_um * 1e-6 / scope.width_m
+            if not scope.free and (abs(origin[0] + body.position_um[0] * 1e-6) > scope.width_m * (0.5 + radius)
+                                   or abs(origin[1] + body.position_um[1] * 1e-6) > scope.width_m * (0.5 + radius)):
+                continue
+            center = (origin + body.position_um * 1e-6) / scope.width_m
+            data.append((*center, radius, body.kind, body.nutrients, 0, 0))
+        if not data:
+            return
         if links:
             payload = np.asarray(links, dtype="f4").tobytes()
             if self.link_data.size < len(payload):

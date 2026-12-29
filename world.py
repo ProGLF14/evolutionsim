@@ -5,6 +5,7 @@ from functools import cached_property
 from math import hypot, isfinite
 
 from cells import Colony
+from evolution import BUSH, FUNGI, TREE
 from hydrology import WaterCycle
 from terrain import Terrain
 from vents import VentField
@@ -72,7 +73,7 @@ class World:
     def colony_at(self, vent):
         if vent not in self.colonies:
             seed = [self.seed, int(vent.source_depth_km * 1_000_000)]
-            self.colonies[vent] = Colony(vent, seed)
+            self.colonies[vent] = Colony(vent, seed, self.surface_gravity / EARTH_GRAVITY)
         return self.colonies[vent]
 
     @property
@@ -86,10 +87,12 @@ class World:
         epoch = int(self.time // 300)
         if epoch != self.terrain.epoch:
             self.terrain.epoch = epoch
-            feeders = [colony.ecosystem.lineages.get(1) for colony in self.colonies.values()]
-            length = max((b.length_m for b in feeders if b and b.population), default=0)
-            coverage = min(1, (length / 0.5)**0.25)
-            self.terrain.evolve(self.time, coverage, min(0.25, self.water_cycle.erosion))
+            growth = [colony.ecosystem.growth for colony in self.colonies.values()]
+            fungi = max((forms[FUNGI].length_m for forms in growth if FUNGI in forms), default=0)
+            plants = max((forms[stage].length_m for forms in growth
+                          for stage in (BUSH, TREE) if stage in forms), default=0)
+            self.terrain.evolve(self.time, min(1, plants / 2), min(0.25, self.water_cycle.erosion),
+                                min(1, fungi / 0.3), self.sea_level_km)
             self.water_cycle.update_routes()
 
     @property

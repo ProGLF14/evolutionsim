@@ -1,104 +1,140 @@
-"""A compressed, individual-lineage model for multicellular descendants."""
+"""Living cell groups and the feeder lineages they can establish on land."""
 
 from dataclasses import dataclass
-from math import sqrt
 
 import numpy as np
 
 
+FEEDER = 1
+HUNTER = 2
+MATURATION_SECONDS = 5
 GENERATION_SECONDS = 120
-SHORE_LENGTH_M = 0.25
-DINOSAUR_LENGTH_M = 2.0
+FUNGI = "Fungi"
+BUSH = "Bush"
+TREE = "Tree"
+# Required active feeder tissue time, then maximum height under Earth gravity.
+GROWTH = {FUNGI: (300, 0.42), BUSH: (1500, 1.6), TREE: (4500, 7.8)}
 
 
 @dataclass
-class Lineage:
-    kind: int
-    traits: object
-    founder: object
-    generation: int
-    length_m: float
-    energy: float
-    population: int = 1
+class Multicellular:
+    """A connected component of living cells, including all indirect partners."""
+
+    members: tuple
+    stage = "Multicellular"
 
     @property
-    def stage(self):
-        if self.length_m < 0.001:
-            return "Multicellular"
-        if self.length_m < 0.05:
-            return "Swimmer"
-        if self.length_m < SHORE_LENGTH_M:
-            return "Finned"
-        if self.length_m < DINOSAUR_LENGTH_M:
-            return "Shore crawler"
-        return "Dinosaur-like"
+    def center_um(self):
+        return np.mean([cell.position_um for cell in self.members], axis=0)
 
-    def reproduce(self, rng):
-        # A descendant retains more cells after division. Body size can therefore
-        # grow across generations even though individual cell size is bounded.
-        self.traits, _, _ = self.traits.inherit(self.founder, rng)
-        self.generation += 1
-        self.population = min(12, self.population + 1)
-        self.energy -= 1.0
-        limit = 6.0 if self.kind == 1 else 8.0
-        growth = rng.uniform(1.13, 1.21) * sqrt(self.traits.radius_um / self.founder.radius_um)
-        self.length_m = min(limit, self.length_m * growth)
+    @property
+    def length_m(self):
+        positions = np.array([cell.position_um for cell in self.members])
+        radii = np.array([cell.radius_um for cell in self.members])[:, None]
+        span = (positions + radii).max(axis=0) - (positions - radii).min(axis=0)
+        return float(span.max()) * 1e-6
+
+    def share_energy(self, seconds):
+        # Equal and opposite transfers conserve the group's total energy.
+        mean = sum(cell.energy for cell in self.members) / len(self.members)
+        fraction = min(1.0, seconds * 0.15)
+        for cell in self.members:
+            cell.energy += (mean - cell.energy) * fraction
+
+
+@dataclass
+class Growth:
+    stage: str
+    limit_m: float
+    traits: object
+    founder: object
+    founder_cells: int
+    age: float = 0.0
+    nutrients: float = 0.0
+
+    @property
+    def length_m(self):
+        return self.limit_m * min(1.0, 0.25 + 0.75 * self.age / (5 * GENERATION_SECONDS))
+
+    @property
+    def generation(self):
+        return 1 + int(self.age // GENERATION_SECONDS)
+
+    def advance(self, seconds, rng):
+        previous = self.generation
+        self.age += seconds
+        for _ in range(self.generation - previous):
+            self.traits, _, _ = self.traits.inherit(self.founder, rng)
 
 
 class Ecosystem:
-    """Track the descendant branches of cells that survive long enough to divide."""
-
-    def __init__(self, vent, seed):
-        self.vent = vent
+    def __init__(self, gravity_g, seed):
+        self.gravity_g = gravity_g
         self.rng = np.random.default_rng([*np.atleast_1d(seed).tolist(), 91])
-        self.lineages = {}
-        self.elapsed = self.age = 0.0
-        self.captures = 0
-
-    def seed(self, parent, cell):
-        if cell.kind in self.lineages:
-            return
-        # A new branch buds from the first successful division of its kind.
-        parent.energy -= 1.0
-        cell.energy -= 1.0
-        self.lineages[cell.kind] = Lineage(cell.kind, cell.traits, cell.traits,
-                                           cell.generation, cell.radius_um * 2e-6, 2.0)
-
-    def advance(self, seconds):
-        if not self.lineages:
-            return
-        self.age += seconds
-        self.elapsed += seconds
-        while self.elapsed >= GENERATION_SECONDS:
-            self.elapsed -= GENERATION_SECONDS
-            self.step()
-
-    def step(self):
-        prey = self.lineages.get(1)
-        hunter = self.lineages.get(2)
-        if prey and prey.population:
-            # The vent supports the feeding lineage; denser populations share the supply.
-            supply = sqrt(self.vent.heat_kw / 20000) * min(1, 10 / prey.population)
-            prey.energy += 1.7 * supply * prey.traits.efficiency
-            self.spend(prey)
-        if hunter and hunter.population:
-            if prey and prey.population > 1:
-                prey.population -= 1
-                self.captures += 1
-                hunter.energy += 4.2 * hunter.traits.efficiency
-            self.spend(hunter)
-
-    def spend(self, lineage):
-        lineage.energy -= lineage.traits.upkeep + 0.04 * lineage.traits.speed_um_s / lineage.founder.speed_um_s
-        if lineage.energy <= 0:
-            lineage.population -= 1
-            lineage.energy = 0
-        elif lineage.energy >= 1:
-            lineage.reproduce(self.rng)
-        # Reserve is per representative, not a stockpile for the whole population.
-        lineage.energy = min(lineage.energy, 2.0)
+        self.groups = []
+        self.growth = {}
+        self.development = 0.0
+        self.next_body = 0
 
     @property
     def largest(self):
-        return max((lineage for lineage in self.lineages.values() if lineage.population),
-                   key=lambda lineage: lineage.length_m, default=None)
+        if self.growth:
+            return max(self.growth.values(), key=lambda form: form.length_m)
+        return max(self.groups, key=lambda group: len(group.members), default=None)
+
+    def update_groups(self, cells, seconds):
+        self.groups.clear()
+        seen = set()
+        for cell in cells:
+            cell.bond_age = cell.bond_age + seconds if cell.partners else 0.0
+        for cell in cells:
+            if cell in seen or cell.bond_age < MATURATION_SECONDS - 1e-10:
+                continue
+            members = [cell]
+            seen.add(cell)
+            for member in members:
+                for partner in member.partners:
+                    if partner not in seen and partner.bond_age >= MATURATION_SECONDS - 1e-10:
+                        seen.add(partner)
+                        members.append(partner)
+            if len(members) >= 2:
+                group = Multicellular(tuple(members))
+                group.share_energy(seconds)
+                self.groups.append(group)
+
+    def advance(self, seconds, cells, bodies):
+        self.update_groups(cells, seconds)
+        # The founding cells must be alive, attached and feeding. Bare divisions
+        # and hunter groups never contribute to the growth of land lineages.
+        feeders = [group for group in self.groups if group.members[0].kind == FEEDER]
+        if feeders:
+            tissue = sum(cell.traits.efficiency for group in feeders for cell in group.members)
+            self.development += seconds * min(1.0, tissue / 7.4)
+            for stage, (threshold, height) in GROWTH.items():
+                if stage in self.growth or self.development < threshold:
+                    continue
+                if stage == FUNGI and not bodies:
+                    continue
+                members = max(feeders, key=lambda group: len(group.members)).members
+                traits = members[0].traits
+                # A stem of fixed strength supports less height under greater load.
+                self.growth[stage] = Growth(stage, height / self.gravity_g, traits, traits, len(members))
+
+        for form in self.growth.values():
+            if form.stage == FUNGI:
+                # Decomposition consumes the organic fraction, leaving a shell.
+                available = seconds / 30
+                while available > 0 and self.next_body < len(bodies):
+                    body = bodies[self.next_body]
+                    if not body.settled:
+                        break
+                    consumed = min(available, body.nutrients)
+                    body.nutrients -= consumed
+                    form.nutrients += consumed
+                    available -= consumed
+                    if body.nutrients <= 0:
+                        self.next_body += 1
+                form.advance(max(0, min(seconds, form.nutrients * 30 - form.age)), self.rng)
+            else:
+                # Once established, rooted plants grow independently of the vent.
+                form.advance(seconds, self.rng)

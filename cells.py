@@ -7,10 +7,8 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from evolution import Ecosystem
+from evolution import Ecosystem, FEEDER, HUNTER
 
-FEEDER = 1
-HUNTER = 2
 STEP = 0.1
 UPKEEP = 0.24
 MOVE_COST = 0.001
@@ -62,6 +60,7 @@ class Cell:
     partners: list = field(default_factory=list, repr=False)
     damage: float = 0.0
     attack_cooldown: float = 0.0
+    bond_age: float = 0.0
 
     def __post_init__(self):
         if self.traits is None:
@@ -87,18 +86,39 @@ class Cell:
         for cell, partner in ((self, other), (other, self)):
             alive = cell.hp > 0
             cell.partners.remove(partner)
+            if not cell.partners:
+                cell.bond_age = 0
             if alive:
                 cell.damage = min(cell.damage, cell.max_hp - 1)
 
 
+@dataclass
+class Body:
+    kind: int
+    position_um: np.ndarray
+    radius_um: float
+    nutrients: float = 1.0
+
+    @property
+    def settled(self):
+        return self.position_um[2] <= self.radius_um
+
+    def sink(self, seconds, gravity_g):
+        # Terminal settling in water scales with gravity and the square of radius.
+        speed = 8 * gravity_g * (self.radius_um / 6)**2
+        self.position_um[2] = max(self.radius_um, self.position_um[2] - seconds * speed)
+
+
 class Colony:
-    def __init__(self, vent, seed):
+    def __init__(self, vent, seed, gravity_g=1.3):
         self.vent = vent
         self.rng = np.random.default_rng(seed)
         self.band_rng = np.random.default_rng([*np.atleast_1d(seed).tolist(), 21])
         self.encounters = {FEEDER: set(), HUNTER: set()}
-        self.ecosystem = Ecosystem(vent, seed)
+        self.ecosystem = Ecosystem(gravity_g, seed)
         self.cells = []
+        self.bodies = []
+        self.sinking = []
         self.births = self.meals = self.starved = 0
         self.last_mutation = None
         self.elapsed = 0.0
@@ -117,9 +137,7 @@ class Colony:
         dt = 4.0 if accelerated else STEP
         while self.elapsed >= dt - 1e-10:
             self.elapsed -= dt
-            if self.cells:
-                self.step(dt)
-            self.ecosystem.advance(dt)
+            self.step(dt)
 
     def form_bands(self, kind, cells):
         """Roll once when a pair meets, never once per frame of the same encounter."""
@@ -141,6 +159,10 @@ class Colony:
         self.encounters[kind] = nearby
 
     def step(self, dt=STEP):
+        if self.sinking:
+            for body in self.sinking:
+                body.sink(dt, self.ecosystem.gravity_g)
+            self.sinking = [body for body in self.sinking if not body.settled]
         feeders = [cell for cell in self.cells if cell.kind == FEEDER]
         hunters = [cell for cell in self.cells if cell.kind == HUNTER]
         self.form_bands(FEEDER, feeders)
@@ -188,6 +210,10 @@ class Colony:
 
         for cell in self.cells:
             if cell.energy <= 0 or cell.hp <= 0:
+                body = Body(cell.kind, cell.position_um.copy(), cell.radius_um)
+                self.bodies.append(body)
+                if not body.settled:
+                    self.sinking.append(body)
                 for partner in tuple(cell.partners):
                     cell.unlink(partner)
         self.cells = []
@@ -199,8 +225,8 @@ class Colony:
             if cell.energy >= DIVISION_ENERGY[cell.kind] and cell.age >= 8:
                 child = self.divide(cell)
                 self.cells.append(child)
-                self.ecosystem.seed(cell, child)
                 self.births += 1
+        self.ecosystem.advance(dt, self.cells, self.bodies)
 
     def divide(self, parent):
         parent.energy = (parent.energy - DIVISION_COST) / 2

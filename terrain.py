@@ -88,7 +88,7 @@ class Terrain:
         self.cover = np.zeros_like(self.heights)
         self.epoch = 0
 
-    def evolve(self, time, vegetation, erosion):
+    def evolve(self, time, vegetation, erosion, fungi=0, sea_level=0):
         """Move broad landforms, erode the highlands and spread vent-fed ground cover."""
         drift = np.sin(time / 12000)
         self.heights[:] = self.original + 0.75 * drift * self.uplift
@@ -96,7 +96,10 @@ class Terrain:
         # The deep vent sites remain submerged as the shore moves.
         self.heights[self.original < -0.1] = np.minimum(self.heights[self.original < -0.1], -0.08)
         lowland = np.clip(1 - self.heights / 2.3, 0, 1)
+        # Fungal patches are ochre, with green cover spreading as plants establish.
         self.cover[:] = np.clip(vegetation * (0.45 + 0.8 * lowland + 0.35 * self.uplift), 0, 1)
+        self.cover -= fungi * 0.55 * lowland * (1 - self.cover)
+        self.cover[self.heights < sea_level] = 0
 
     def elevation_at(self, x: float, y: float, z: float) -> float:
         """Interpolate the elevation in km along a direction from the center."""

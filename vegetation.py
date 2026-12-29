@@ -1,0 +1,214 @@
+"""Procedural fungal caps, branching shrubs and low, broad trees."""
+
+from math import atan2, cos, hypot, sin, tau
+
+import moderngl
+import numpy as np
+
+from evolution import FUNGI, TREE
+
+
+VERTEX = """
+#version 330
+uniform mat4 projection_view;
+uniform vec3 center, east, north, light;
+uniform float radius, ground, sea_level, span;
+uniform bool flying, specimen;
+uniform sampler2D elevations;
+uniform sampler3D grain;
+uniform vec3 layers[4];
+in vec3 point, normal, tint;
+in vec4 plant;
+out vec3 color;
+out vec3 surface;
+out float shade;
+"""
+
+VERTEX_END = """
+void main() {
+    vec3 offset = east * plant.x + north * plant.y;
+    vec3 direction = normalize(center + offset / radius);
+    float altitude = local_height(direction);
+    if (altitude <= sea_level) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+    }
+    float reference = specimen ? local_height(center) : ground;
+    float c = cos(plant.w), s = sin(plant.w);
+    vec3 axis = east * c + north * s;
+    vec3 side = north * c - east * s;
+    vec3 base = offset + center * (altitude - reference - dot(offset, offset) / (2.0 * radius));
+    vec3 p = base + plant.z * (axis * point.x + side * point.y + center * point.z);
+    vec3 n = axis * normal.x + side * normal.y + center * normal.z;
+    shade = 0.36 + 0.72 * max(0.0, dot(n, light));
+    surface = point + plant.w;
+    color = tint;
+    gl_Position = projection_view * vec4(p, 1.0);
+}
+"""
+
+FRAGMENT = """
+#version 330
+uniform sampler3D grain;
+in vec3 color, surface;
+in float shade;
+out vec4 pixel;
+void main() {
+    float grainy = texture(grain, surface * 1.3).r - 0.5;
+    float fine = texture(grain, surface * 5.0).g - 0.5;
+    pixel = vec4(color * shade * (1.0 + 0.37 * grainy + 0.24 * fine), 1.0);
+}
+"""
+
+
+def plant_mesh(stage):
+    """Use a unit height so the model can scale each individual as it grows."""
+    parts = []
+    rng = np.random.default_rng(84)
+
+    def ring(points, normals, colors):
+        vertices = np.concatenate((points, normals, np.broadcast_to(colors, points.shape)), axis=-1)
+        a, b = vertices[:-1, :-1], vertices[:-1, 1:]
+        c, d = vertices[1:, :-1], vertices[1:, 1:]
+        parts.append(np.stack((a, b, c, b, d, c), axis=-2).reshape(-1, 9))
+
+    def stem(start, end, base, tip, color):
+        axis = np.subtract(end, start)
+        axis /= np.linalg.norm(axis)
+        tangent = np.cross(axis, (0, 1, 0))
+        tangent /= np.linalg.norm(tangent)
+        angles = np.linspace(0, tau, 10)[:, None]
+        normals = np.cos(angles) * tangent + np.sin(angles) * np.cross(axis, tangent)
+        points = np.stack((start + normals * base, end + normals * tip))
+        ring(points, np.broadcast_to(normals, points.shape), color)
+
+    def crown(center, radii, tint):
+        lat = np.linspace(-np.pi / 2, np.pi / 2, 7)[:, None]
+        lon = np.linspace(0, tau, 11)[None, :]
+        unit = np.stack((np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon),
+                         np.broadcast_to(np.sin(lat), (7, 11))), axis=-1)
+        # Fold the foliage into irregular lobes.
+        shape = 1 + 0.09 * np.sin(lon * 4 + lat * 3) + 0.06 * np.cos(lon * 3 - lat * 4)
+        points = center + unit * shape[..., None] * radii
+        normals = unit / radii
+        normals /= np.linalg.norm(normals, axis=-1, keepdims=True)
+        ring(points, normals, np.asarray(tint) * (0.83 + 0.2 * unit[..., 2:]))
+
+    if stage == FUNGI:
+        stem((0, 0, -0.08), (0.045, 0, 0.82), 0.12, 0.065, (0.90, 0.76, 0.55))
+        # The underside fans out into pale, radial gills beneath the red cap.
+        angle = np.linspace(0, tau, 65)[None, :]
+        profile = np.array([(0.01, 0.80), (0.38, 0.63), (0.46, 0.64), (0.43, 0.76),
+                            (0.32, 0.89), (0.17, 0.98), (0.01, 1.0)])
+        r, z = profile.T[:, :, None]
+        r = r * (1 + 0.07 * np.sin(5 * angle))
+        points = np.stack((0.045 + r * np.cos(angle), r * np.sin(angle),
+                           z + 0.025 * np.sin(3 * angle)), axis=-1)
+        normals = np.cross(np.gradient(points, axis=1), np.gradient(points, axis=0))
+        normals /= np.linalg.norm(normals, axis=-1, keepdims=True)
+        colors = np.array([(0.9, 0.75, 0.5), (0.97, 0.79, 0.54), (0.95, 0.55, 0.25),
+                           (0.9, 0.29, 0.1), (0.77, 0.14, 0.04), (0.65, 0.1, 0.05),
+                           (0.55, 0.1, 0.04)])[:, None, :]
+        colors = np.broadcast_to(colors, points.shape).copy()
+        colors[:2] *= (0.83 + 0.17 * np.cos(32 * angle))[..., None]
+        ring(points, normals, colors)
+    else:
+        bark = (0.34, 0.19, 0.095)
+        tree = stage == TREE
+        trunk = (0, 0, 0.36 if tree else 0.06)
+        stem((0, 0, -0.12), trunk, 0.095 if tree else 0.045, 0.059 if tree else 0.032, bark)
+        for i in range(9):
+            angle = i * 2.4
+            radial = np.array([cos(angle), sin(angle), 0])
+            reach = rng.uniform(0.20, 0.42) if i else 0.03
+            height = 0.83 if i == 0 else rng.uniform(0.54, 0.77)
+            if not tree:
+                reach *= 1.45
+                height *= 0.75
+            end = radial * reach + (0, 0, height)
+            fork = (np.array(trunk) + end) / 2 + radial * 0.05
+            width = 0.043 if tree else 0.019
+            stem(trunk, fork, width, width * 0.7, bark)
+            stem(fork, end, width * 0.7, width * 0.25, bark)
+            color = np.array((0.18, 0.39, 0.12) if tree else (0.38, 0.52, 0.12))
+            for j in range(3):
+                offset = rng.uniform(-0.12, 0.12, 3)
+                offset[2] = -0.06 * j
+                spread = 0.17 if tree else 0.24
+                crown(end + offset, (spread, spread, 0.14 if tree else 0.17),
+                      color * rng.uniform(0.72, 1.25))
+    mesh = np.concatenate(parts).astype("f4")
+    mesh[:, :3] /= mesh[:, 2].max()
+    return mesh
+
+
+def local_stand(direction, radius, stage, height):
+    """Anchor plants to the planet, so flying past them does not move the stand."""
+    x, y, z = direction
+    latitude = atan2(y, hypot(x, z))
+    longitude = atan2(x, z)
+    spacing = 0.009
+    row = round(latitude * radius / spacing)
+    plants = []
+    for j in range(row - 5, row + 6):
+        scale = radius * cos(j * spacing / radius)
+        if scale <= 0:
+            continue
+        columns = max(1, round(tau * scale / spacing))
+        column = round(longitude * columns / tau)
+        for i in range(column - 5, column + 6):
+            # A stable offset within each plot, including across the longitude seam.
+            seed = (j * 19349663 + (i % columns) * 73856093 + len(stage) * 83492791) & 0xffffffff
+            seed ^= seed >> 16
+            east = (i * tau / columns - longitude) * scale + spacing * ((seed & 255) / 255 - 0.5)
+            north = j * spacing - latitude * radius + spacing * (((seed >> 8) & 255) / 255 - 0.5)
+            size = height * (0.45 + 0.55 * ((seed >> 16) & 255) / 255)
+            plants.append((east, north, size, tau * (seed >> 24) / 255))
+    return plants
+
+
+class VegetationRenderer:
+    def __init__(self, context, terrain_shader):
+        self.context = context
+        self.program = context.program(vertex_shader=VERTEX + terrain_shader + VERTEX_END,
+                                       fragment_shader=FRAGMENT)
+        self.program["grain"].value = 0
+        self.program["elevations"].value = 1
+        self.instances = context.buffer(reserve=4 * 4 * 128)
+        self.meshes = {}
+
+    def mesh(self, stage):
+        if stage not in self.meshes:
+            vertices = self.context.buffer(plant_mesh(stage).tobytes())
+            self.meshes[stage] = self.context.vertex_array(
+                self.program, [(vertices, "3f 3f 3f", "point", "normal", "tint"),
+                               (self.instances, "4f /i", "plant")])
+        return self.meshes[stage]
+
+    def draw(self, terrain, light, forms, specimen):
+        if not forms:
+            return
+        for name in ("projection_view", "center", "east", "north", "radius", "ground",
+                     "span", "sea_level", "flying", "specimen", "layers"):
+            self.program[name].write(terrain[name].read())
+        self.program["light"].value = tuple(light)
+        self.context.disable(moderngl.CULL_FACE)
+        for stage, form in forms.items():
+            height = form.length_m / 1000
+            if specimen:
+                if stage != specimen.stage:
+                    continue
+                # Keep the specimen centered with smaller descendants nearby.
+                plants = [(0, 0, height, 0.3)]
+                for i in range(1, 8):
+                    angle = 2.4 * i
+                    distance = height * (1.1 + i * 0.18)
+                    plants.append((distance * cos(angle), distance * abs(sin(angle)),
+                                   height * (0.35 + 0.1 * (i % 5)), angle))
+            else:
+                if height < terrain["clearance"].value / 100:
+                    continue
+                plants = local_stand(terrain["center"].value, terrain["radius"].value, stage, height)
+            self.instances.write(np.asarray(plants, dtype="f4").tobytes())
+            self.mesh(stage).render(instances=len(plants))
+        self.context.enable(moderngl.CULL_FACE)
