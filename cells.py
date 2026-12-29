@@ -3,7 +3,7 @@
 Positions are local east, north and up in micrometers. Energies are game units.
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -16,6 +16,11 @@ UPKEEP = 0.24
 MOVE_COST = 0.001
 DIVISION_COST = 1.5
 DIVISION_ENERGY = {FEEDER: 28.0, HUNTER: 32.0}
+ELIGIBLE_FRACTION = 0.65
+JOIN_CHANCE = 0.10
+JOIN_RANGE_UM = 45.0
+BASE_HP = {FEEDER: 6, HUNTER: 12}
+BASE_ATTACK = {FEEDER: 1, HUNTER: 6}
 
 
 @dataclass(frozen=True)
@@ -43,7 +48,7 @@ FOUNDERS = {
 }
 
 
-@dataclass
+@dataclass(eq=False)
 class Cell:
     kind: int
     position_um: np.ndarray
@@ -53,6 +58,10 @@ class Cell:
     digesting: float = 0
     traits: Traits | None = None
     generation: int = 0
+    can_band: bool = False
+    partners: list = field(default_factory=list, repr=False)
+    damage: float = 0.0
+    attack_cooldown: float = 0.0
 
     def __post_init__(self):
         if self.traits is None:
@@ -62,11 +71,32 @@ class Cell:
     def radius_um(self):
         return self.traits.radius_um
 
+    @property
+    def attack(self):
+        return BASE_ATTACK[self.kind] + len(self.partners)
+
+    @property
+    def max_hp(self):
+        return BASE_HP[self.kind] + 2 * len(self.partners)
+
+    @property
+    def hp(self):
+        return max(0, self.max_hp - self.damage)
+
+    def unlink(self, other):
+        for cell, partner in ((self, other), (other, self)):
+            alive = cell.hp > 0
+            cell.partners.remove(partner)
+            if alive:
+                cell.damage = min(cell.damage, cell.max_hp - 1)
+
 
 class Colony:
     def __init__(self, vent, seed):
         self.vent = vent
         self.rng = np.random.default_rng(seed)
+        self.band_rng = np.random.default_rng([*np.atleast_1d(seed).tolist(), 21])
+        self.encounters = {FEEDER: set(), HUNTER: set()}
         self.ecosystem = Ecosystem(vent, seed)
         self.cells = []
         self.births = self.meals = self.starved = 0
@@ -76,7 +106,8 @@ class Colony:
             for _ in range(count):
                 position = self.rng.uniform([-320, -320, 15], [320, 320, 165])
                 velocity = self.rng.normal(size=3)
-                self.cells.append(Cell(kind, position, velocity, self.rng.uniform(10, 24)))
+                self.cells.append(Cell(kind, position, velocity, self.rng.uniform(10, 24),
+                                       can_band=self.band_rng.random() < ELIGIBLE_FRACTION))
         # Start the view near a feeder, with a hunter close enough to give chase.
         self.cells[0].position_um[:] = (0, 0, 30)
         self.cells[-1].position_um[:] = (90, 30, 45)
@@ -90,9 +121,33 @@ class Colony:
                 self.step(dt)
             self.ecosystem.advance(dt)
 
+    def form_bands(self, kind, cells):
+        """Roll once when a pair meets, never once per frame of the same encounter."""
+        eligible = [cell for cell in cells if cell.can_band]
+        nearby = set()
+        if len(eligible) > 1:
+            positions = np.array([cell.position_um for cell in eligible])
+            offsets = positions[:, None] - positions[None, :]
+            squared = np.einsum("ijk,ijk->ij", offsets, offsets)
+            rows, cols = np.nonzero(np.triu(squared <= JOIN_RANGE_UM**2, k=1))
+            for i, j in zip(rows, cols):
+                a, b = eligible[i], eligible[j]
+                pair = (a, b)
+                nearby.add(pair)
+                if pair not in self.encounters[kind] and b not in a.partners:
+                    if self.band_rng.random() < JOIN_CHANCE:
+                        a.partners.append(b)
+                        b.partners.append(a)
+        self.encounters[kind] = nearby
+
     def step(self, dt=STEP):
         feeders = [cell for cell in self.cells if cell.kind == FEEDER]
         hunters = [cell for cell in self.cells if cell.kind == HUNTER]
+        self.form_bands(FEEDER, feeders)
+        self.form_bands(HUNTER, hunters)
+        for cell in self.cells:
+            cell.attack_cooldown = max(0, cell.attack_cooldown - dt)
+            cell.damage = max(0, cell.damage - 0.3 * dt)
         # The vent supplies a finite energy flux, shared among nearby feeders.
         supply = self.vent.heat_kw / 20000
         share = min(1.0, 28 / max(1, len(feeders)))
@@ -116,19 +171,29 @@ class Colony:
                 hunter.velocity = offsets[index]
                 self.move(hunter, dt=dt, target_distance=distances[index])
                 prey = feeders[index]
-                if np.linalg.norm(prey.position_um - hunter.position_um) <= prey.radius_um + hunter.radius_um:
-                    hunter.energy += max(0, prey.energy) * hunter.traits.efficiency
-                    hunter.digesting = 12.0
-                    feeders.pop(index)
-                    self.meals += 1
+                contact = np.linalg.norm(prey.position_um - hunter.position_um)
+                if contact <= prey.radius_um + hunter.radius_um and hunter.attack_cooldown == 0:
+                    hunter.attack_cooldown = 0.5
+                    prey.damage += hunter.attack
+                    if prey.hp == 0:
+                        hunter.energy += max(0, prey.energy) * hunter.traits.efficiency
+                        hunter.digesting = 12.0
+                        feeders.pop(index)
+                        self.meals += 1
+                    else:
+                        hunter.damage += prey.attack
             else:
                 hunter.velocity = 0.95 * hunter.velocity + self.rng.normal(size=3)
                 self.move(hunter, wandering=True, dt=dt)
 
+        for cell in self.cells:
+            if cell.energy <= 0 or cell.hp <= 0:
+                for partner in tuple(cell.partners):
+                    cell.unlink(partner)
         self.cells = []
         for cell in feeders + hunters:
-            if cell.energy <= 0:
-                self.starved += 1
+            if cell.energy <= 0 or cell.hp <= 0:
+                self.starved += int(cell.energy <= 0)
                 continue
             self.cells.append(cell)
             if cell.energy >= DIVISION_ENERGY[cell.kind] and cell.age >= 8:
@@ -145,13 +210,23 @@ class Colony:
         shift *= (parent.radius_um + traits.radius_um) / (2 * np.linalg.norm(shift))
         parent.position_um -= shift
         child = Cell(parent.kind, parent.position_um + 2 * shift, -parent.velocity,
-                     parent.energy, traits=traits, generation=parent.generation + 1)
+                     parent.energy, traits=traits, generation=parent.generation + 1,
+                     can_band=parent.can_band)
         parent.position_um[2] = max(parent.radius_um, parent.position_um[2])
         child.position_um[2] = max(child.radius_um, child.position_um[2])
         self.last_mutation = (child.kind, child.generation, name, change)
         return child
 
     def move(self, cell, wandering=False, dt=STEP, target_distance=None):
+        for partner in tuple(cell.partners):
+            offset = partner.position_um - cell.position_um
+            distance = np.linalg.norm(offset)
+            if distance > 2 * JOIN_RANGE_UM:
+                cell.unlink(partner)
+            elif distance > 0:
+                # Stay close without pulling the two cell centers into each other.
+                spacing = cell.radius_um + partner.radius_um + 4
+                cell.velocity += 0.15 * (distance - spacing) * offset / (distance * len(cell.partners))
         max_speed = cell.traits.speed_um_s
         if wandering:
             max_speed *= 8 / FOUNDERS[HUNTER].speed_um_s

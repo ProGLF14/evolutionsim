@@ -296,13 +296,19 @@ in vec3 center;
 in float radius;
 in float kind;
 in float energy;
+in float linked;
+in float health;
 out float species;
 out float reserve;
+out float bonded;
+out float hp;
 void main() {
     gl_Position = projection_view * vec4(center, 1.0);
     gl_PointSize = clamp(2.0 * pixels * radius / max(0.001, gl_Position.w), 1.0, 1024.0);
     species = kind;
     reserve = energy;
+    bonded = linked;
+    hp = health;
 }
 """
 
@@ -310,6 +316,8 @@ CELL_FRAGMENT = """
 #version 330
 in float species;
 in float reserve;
+in float bonded;
+in float hp;
 out vec4 color;
 void main() {
     vec2 p = gl_PointCoord * 2.0 - 1.0;
@@ -326,7 +334,32 @@ void main() {
     cell += 0.25 * glow + 0.72 * pow(max(0, dot(normal, normalize(vec3(-0.46, -0.4, 0.8)))), 36.0);
     cell += tint * (0.18 + 0.32 * reserve) * membrane;
     if (species > 1.5) cell *= 1.0 - 0.36 * smoothstep(0.2, 0.7, sin(20.0 * r));
+    if (bonded > 0.0) {
+        float ring = smoothstep(0.69, 0.78, r) * (1.0 - smoothstep(0.91, 0.98, r));
+        cell = mix(cell, vec3(1.0, 0.84, 0.28), ring);
+    }
+    if (hp < 0.999 && r > 0.75 && atan(p.y, p.x) > 6.2831853 * hp - 3.14159265) {
+        cell *= 0.25;
+    }
     color = vec4(cell, 1.0);
+}
+"""
+
+
+LINK_VERTEX = """
+#version 330
+uniform mat4 projection_view;
+in vec3 center;
+void main() {
+    gl_Position = projection_view * vec4(center, 1.0);
+}
+"""
+
+LINK_FRAGMENT = """
+#version 330
+out vec4 color;
+void main() {
+    color = vec4(1.0, 0.84, 0.28, 1.0);
 }
 """
 
@@ -346,9 +379,15 @@ class MicroscopeRenderer:
             context.buffer(indices.tobytes()),
         )
         self.cell_program = context.program(vertex_shader=CELL_VERTEX, fragment_shader=CELL_FRAGMENT)
-        self.cell_data = context.buffer(reserve=6 * 4)
+        self.cell_data = context.buffer(reserve=8 * 4)
         self.spheres = context.vertex_array(
-            self.cell_program, [(self.cell_data, "3f 1f 1f 1f", "center", "radius", "kind", "energy")]
+            self.cell_program,
+            [(self.cell_data, "3f 1f 1f 1f 1f 1f", "center", "radius", "kind", "energy", "linked", "health")]
+        )
+        self.link_program = context.program(vertex_shader=LINK_VERTEX, fragment_shader=LINK_FRAGMENT)
+        self.link_data = context.buffer(reserve=6 * 4)
+        self.links = context.vertex_array(
+            self.link_program, [(self.link_data, "3f", "center")]
         )
 
     def draw_cells(self, scope, matrix):
@@ -357,10 +396,24 @@ class MicroscopeRenderer:
         offset = Vec3(scope.x_m, scope.y_m, scope.height_m)
         origin = np.array(scope.colony_center - offset)
         data = []
+        centers = {}
+        links = []
         for cell in scope.colony.cells:
             center = (origin + cell.position_um * 1e-6) / scope.width_m
             radius = cell.radius_um * 1e-6 / scope.width_m
-            data.append((*center, radius, cell.kind, min(1.0, cell.energy / 20)))
+            data.append((*center, radius, cell.kind, min(1.0, cell.energy / 20),
+                         bool(cell.partners), cell.hp / cell.max_hp))
+            for partner in cell.partners:
+                if partner in centers:
+                    links.extend((center, centers[partner]))
+            centers[cell] = center
+        if links:
+            payload = np.asarray(links, dtype="f4").tobytes()
+            if self.link_data.size < len(payload):
+                self.link_data.orphan(len(payload))
+            self.link_data.write(payload)
+            self.link_program["projection_view"].value = tuple(matrix)
+            self.links.render(moderngl.LINES, vertices=len(links))
         payload = np.asarray(data, dtype="f4").tobytes()
         if self.cell_data.size < len(payload):
             self.cell_data.orphan(len(payload))

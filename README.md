@@ -75,9 +75,13 @@ Press **V**, then **M** to inspect a colony at a vent mouth. The first visit sta
 - **Type 1** feeders draw energy from the local vent plume. The available energy is shared among the feeders.
 - **Type 2** hunters pursue nearby feeders and gain energy when they catch and consume one. They digest each meal before hunting again.
 
-Both types spend energy to stay alive and move. A cell with enough energy can divide, paying a small cost and splitting its remaining energy between the two cells. Cells die when energy runs out. The counters show the colony's current population, cumulative births, and captures.
+Each founder has a 65% chance of being able to form bonds. When two eligible cells of the same type come within 45 µm, they have a **10% chance** to join. They get another chance if they separate and meet again. Gold rings and lines show the bonds in the microscope. Each direct bond adds 1 attack and 2 HP to both cells. The bonus ends when a partner dies or the pair moves more than 90 µm apart.
 
-Each daughter inherits its parent's type, radius, speed, upkeep, and energy efficiency. One of the four numerical traits changes by 1–3% relative to the parent. The model keeps each trait within 30% of its founder value. Size affects capture distance, speed affects movement, upkeep affects survival, and efficiency affects the energy gained from a vent or a meal.
+Hunters strike on contact. A feeder that survives strikes back. Both types gradually recover HP. Hunters gain energy only when they kill and eat a feeder.
+
+Both types spend energy to stay alive and move. A cell with enough energy can divide, paying a small cost and splitting its remaining energy between the two cells. Cells die when energy or HP runs out. The counters show the colony's current population, cumulative births, and captures.
+
+Each daughter inherits its parent's type, ability to form bonds, radius, speed, upkeep, and energy efficiency. One of the four numerical traits changes by 1–3% relative to the parent. The model keeps each trait within 30% of its founder value. Size affects capture distance, speed affects movement, upkeep affects survival, and efficiency affects the energy gained from a vent or a meal.
 
 The microscope shows the latest offspring's generation and the change from its parent. Founders are generation zero. Each daughter is one generation beyond its parent.
 
