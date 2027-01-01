@@ -26,6 +26,11 @@ LONG_SIGHT = "Long sight"
 FAST_DIGESTION = "Fast digestion"
 HUNTER_MUTATION_CHANCE = 0.20
 TWIN_CHANCE = 0.25
+DODGE = "Dodge"
+ARMOR = "Armor"
+FEEDER_MUTATION_CHANCE = 0.20
+DODGE_CHANCE = 0.30
+DODGE_COST = 0.5
 
 
 @dataclass(frozen=True)
@@ -69,6 +74,7 @@ class Cell:
     attack_cooldown: float = 0.0
     bond_age: float = 0.0
     hunter_mutation: str | None = None
+    feeder_mutation: str | None = None
 
     def __post_init__(self):
         if self.traits is None:
@@ -91,15 +97,17 @@ class Cell:
         # Maintaining a larger sensory field or quicker digestion consumes energy.
         if self.hunter_mutation in (LONG_SIGHT, FAST_DIGESTION):
             return self.traits.upkeep * 1.5
+        if self.feeder_mutation == ARMOR:
+            return self.traits.upkeep * 1.2
         return self.traits.upkeep
 
     @property
     def attack(self):
-        return BASE_ATTACK[self.kind] + len(self.partners)
+        return BASE_ATTACK[self.kind] + len(self.partners) + (self.feeder_mutation == ARMOR)
 
     @property
     def max_hp(self):
-        return BASE_HP[self.kind] + 2 * len(self.partners)
+        return BASE_HP[self.kind] + 2 * len(self.partners) + 4 * (self.feeder_mutation == ARMOR)
 
     @property
     def hp(self):
@@ -139,6 +147,7 @@ class Colony:
         self.rng = np.random.default_rng(seed)
         self.band_rng = np.random.default_rng([*np.atleast_1d(seed).tolist(), 21])
         self.mutation_rng = np.random.default_rng([*np.atleast_1d(seed).tolist(), 37])
+        self.feeder_rng = np.random.default_rng([*np.atleast_1d(seed).tolist(), 38])
         self.encounters = {FEEDER: set(), HUNTER: set()}
         self.approaching = {FEEDER: set(), HUNTER: set()}
         self.ecosystem = Ecosystem(gravity_g, seed)
@@ -148,6 +157,7 @@ class Colony:
         self.last_mutation = None
         self.last_hunter_mutation = None
         self.twin_births = 0
+        self.dodges = 0
         self.elapsed = 0.0
         for kind, count in ((FEEDER, 32), (HUNTER, 4)):
             for _ in range(count):
@@ -286,6 +296,8 @@ class Colony:
                 contact = np.linalg.norm(prey.position_um - hunter.position_um)
                 if contact <= prey.radius_um + hunter.radius_um and hunter.attack_cooldown == 0:
                     hunter.attack_cooldown = 0.5
+                    if self.dodge(prey, hunter, feeders):
+                        continue
                     prey.damage += hunter.attack
                     if prey.hp == 0:
                         hunter.energy += max(0, prey.energy) * hunter.traits.efficiency
@@ -312,6 +324,29 @@ class Colony:
                 self.cells.extend(offspring)
                 self.births += len(offspring)
         self.ecosystem.advance(dt, self.cells, self.bodies)
+
+    def dodge(self, prey, hunter, feeders):
+        if prey.feeder_mutation != DODGE:
+            return False
+        travel = prey.radius_um + hunter.radius_um
+        if prey.energy <= DODGE_COST + MOVE_COST * travel:
+            return False
+        if self.feeder_rng.random() >= DODGE_CHANCE:
+            return False
+        # A short horizontal burst keeps the group above the rock and preserves
+        # every membrane contact, including indirect bonds.
+        away = prey.position_um[:2] - hunter.position_um[:2]
+        distance = np.linalg.norm(away)
+        direction = away / distance if distance else np.array([1., 0.])
+        members = [prey]
+        if prey.partners:
+            members = next(group for group in connected_cells(feeders) if prey in group)
+        for member in members:
+            member.position_um[:2] += travel * direction
+            member.energy -= MOVE_COST * travel
+        prey.energy -= DODGE_COST
+        self.dodges += 1
+        return True
 
     def reproduce(self, parent):
         child = self.divide(parent)
@@ -346,7 +381,11 @@ class Colony:
             parent.position_um -= shift
         child = Cell(parent.kind, parent.position_um + 2 * shift, -parent.velocity,
                      parent.energy, traits=traits, generation=parent.generation + 1,
-                     can_band=parent.can_band, hunter_mutation=parent.hunter_mutation)
+                     can_band=parent.can_band, hunter_mutation=parent.hunter_mutation,
+                     feeder_mutation=parent.feeder_mutation)
+        if parent.kind == FEEDER and child.feeder_mutation is None:
+            if self.feeder_rng.random() < FEEDER_MUTATION_CHANCE:
+                child.feeder_mutation = str(self.feeder_rng.choice((DODGE, ARMOR)))
         if parent.kind == HUNTER and child.hunter_mutation is None:
             if self.mutation_rng.random() < HUNTER_MUTATION_CHANCE:
                 child.hunter_mutation = str(self.mutation_rng.choice((TWINS, LONG_SIGHT, FAST_DIGESTION)))

@@ -7,11 +7,13 @@ import numpy as np
 from pyglet.math import Mat4, Vec3
 from pyglet.window import key
 
+from cells import ARMOR, DODGE
 from evolution import FUNGI
 from vegetation import FungalStrands, plant_mesh
 from vents import AMBIENT_C, MAX_VENTS
 
 NEAR, FAR = 0.001, 32
+FEEDER_MARKERS = {DODGE: 2, ARMOR: 3}
 
 
 def distance_label(meters):
@@ -307,7 +309,7 @@ out float species;
 out float reserve;
 out float bonded;
 out float hp;
-out float mutant;
+flat out float mutant;
 out float depth;
 out float size;
 void main() {
@@ -329,7 +331,7 @@ in float species;
 in float reserve;
 in float bonded;
 in float hp;
-in float mutant;
+flat in float mutant;
 in float depth;
 in float size;
 uniform float depth_scale;
@@ -363,7 +365,10 @@ void main() {
     if (species > 1.5) cell *= 1.0 - 0.36 * smoothstep(0.2, 0.7, sin(20.0 * r));
     if (mutant > 0.0) {
         float ring = smoothstep(0.48, 0.53, r) * (1.0 - smoothstep(0.62, 0.67, r));
-        cell = mix(cell, vec3(0.45, 0.94, 1.0), ring);
+        vec3 marker = vec3(0.45, 0.94, 1.0);
+        if (mutant > 1.5) marker = vec3(0.86, 0.52, 1.0);
+        if (mutant > 2.5) marker = vec3(1.0, 0.52, 0.17);
+        cell = mix(cell, marker, ring);
     }
     if (bonded > 0.0) {
         float ring = smoothstep(0.75, 0.90, r) * (1.0 - smoothstep(0.94, 1.0, r));
@@ -443,8 +448,9 @@ class MicroscopeRenderer:
         for cell in scope.colony.cells:
             center = (origin + cell.position_um * 1e-6) / scope.width_m
             radius = cell.radius_um * 1e-6 / scope.width_m
+            mutation = FEEDER_MARKERS.get(cell.feeder_mutation, bool(cell.hunter_mutation))
             data.append((*center, radius, cell.kind, min(1.0, cell.energy / 20),
-                         bool(cell.partners), cell.hp / cell.max_hp, bool(cell.hunter_mutation)))
+                         bool(cell.partners), cell.hp / cell.max_hp, mutation))
         for body in scope.colony.bodies:
             radius = body.radius_um * body.nutrients ** (1 / 3) * 1e-6 / scope.width_m
             if not scope.free and (abs(origin[0] + body.position_um[0] * 1e-6) > scope.width_m * (0.5 + radius)

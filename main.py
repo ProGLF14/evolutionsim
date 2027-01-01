@@ -8,7 +8,7 @@ import pyglet
 from pyglet.math import Mat4, Vec3
 from pyglet.window import key, mouse
 
-from cells import FEEDER
+from cells import ARMOR, DODGE, FEEDER
 from creatures import CreatureRenderer
 from evolution import Animal, Multicellular
 from flight import Flight, LOCAL_RANGE_KM
@@ -43,6 +43,7 @@ class Viewer(pyglet.window.Window):
         self.map_border = pyglet.shapes.Rectangle(0, 0, 1, 1, color=(190, 210, 221))
         self.map_pin = pyglet.shapes.Circle(0, 0, 4, color=(255, 235, 157))
         self.feeder_count = pyglet.text.Label("", font_size=11, color=(70, 239, 185, 255))
+        self.feeder_trait = pyglet.text.Label("", font_size=10, color=(130, 239, 206, 255))
         self.hunter_count = pyglet.text.Label("", font_size=11, color=(255, 130, 105, 255))
         self.hunter_trait = pyglet.text.Label("", font_size=10, color=(255, 174, 141, 255))
         self.events = pyglet.text.Label("", font_size=10, color=(225, 235, 245, 255))
@@ -263,14 +264,24 @@ class Viewer(pyglet.window.Window):
             self.fungi.text = f"Fungi  {len(ecosystem.fungi)}    ·    Feeding  {len(ecosystem.feeding)}"
             self.fungi.position = (20, self.height - 160, 0)
             hunter_trait = scope.colony.last_hunter_mutation
+            dodgers = sum(cell.feeder_mutation == DODGE for cell in scope.colony.cells)
+            armored = sum(cell.feeder_mutation == ARMOR for cell in scope.colony.cells)
+            show_feeder = dodgers or armored or scope.colony.dodges
+            if show_feeder:
+                self.feeder_trait.text = (f"Dodgers  {dodgers}   ·   Armored  {armored}"
+                                          f"   ·   Dodges  {scope.colony.dodges}")
+                self.feeder_trait.position = (20, self.height - 206, 0)
             if hunter_trait:
                 self.hunter_trait.text = f"Hunter   ·   {hunter_trait}   ·   Twin births  {scope.colony.twin_births}"
-                self.hunter_trait.position = (20, self.height - 206, 0)
+                self.hunter_trait.position = (20, self.height - (229 if show_feeder else 206), 0)
             self.colony_panel.width = max(self.events.content_width, self.bands.content_width,
                                           self.fungi.content_width,
+                                          self.feeder_trait.content_width if show_feeder else 0,
                                           self.hunter_trait.content_width if hunter_trait else 0,
                                           self.mutation.content_width if mutation else 0) + 20
             self.colony_panel.height = 149 if mutation else 125
+            if show_feeder:
+                self.colony_panel.height += 23
             if hunter_trait:
                 self.colony_panel.height += 23
             self.colony_panel.y = self.height - 51 - self.colony_panel.height
@@ -288,6 +299,8 @@ class Viewer(pyglet.window.Window):
             self.fungi.draw()
             if mutation:
                 self.mutation.draw()
+            if show_feeder:
+                self.feeder_trait.draw()
             if hunter_trait:
                 self.hunter_trait.draw()
         water = scope.water_m()

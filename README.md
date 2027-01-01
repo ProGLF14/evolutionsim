@@ -93,6 +93,11 @@ Both types spend energy to stay alive and move. A cell with enough energy can di
 
 Each daughter inherits its parent's type, ability to form bonds, radius, speed, upkeep, and energy efficiency. One of the four numerical traits changes by 1–3% relative to the parent. The model keeps each trait within 30% of its founder value. Size affects capture distance, speed affects movement, upkeep affects survival, and efficiency affects the energy gained from a vent or a meal.
 
+When an ordinary feeder divides, its daughter has a 20% chance to acquire one of two defensive mutations. Descendants inherit the mutation. The microscope counts each type and tracks successful dodges.
+
+- **Dodge** (purple ring) gives the feeder a 30% chance to evade an incoming strike. It bursts away from the hunter with its bonded group, spending 0.5 energy plus the cost of movement.
+- **Armor** (orange ring) adds 4 HP and 1 attack, letting the feeder survive a normal hit and strike back. Armor increases upkeep by 20%. Bond bonuses stack with armor.
+
 When an ordinary hunter divides, its daughter has a 20% chance to acquire one of three mutations. Descendants inherit that mutation. A cyan ring identifies these hunters in the microscope. The panel shows the latest hunter trait and the number of twin births.
 
 - **Twins** gives a 25% chance of two daughters at a division, including the birth when the mutation first appears. The parent pays the division cost for each daughter and splits the remaining energy equally among all three cells.
