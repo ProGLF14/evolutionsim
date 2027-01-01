@@ -1,4 +1,4 @@
-"""Procedural fungal caps, branching shrubs and low, broad trees."""
+"""Procedural fungal nodes, branching shrubs and low, broad trees."""
 
 from math import atan2, cos, hypot, sin, tau
 
@@ -130,7 +130,7 @@ class FungalStrands:
         self.strands.render(moderngl.TRIANGLE_STRIP, vertices=50, instances=len(links))
 
 
-def plant_mesh(stage, cap_segments=64):
+def plant_mesh(stage):
     """Use a unit height so the model can scale each individual as it grows."""
     parts = []
     rng = np.random.default_rng(84)
@@ -151,11 +151,15 @@ def plant_mesh(stage, cap_segments=64):
         points = np.stack((start + normals * base, end + normals * tip))
         ring(points, np.broadcast_to(normals, points.shape), color)
 
-    def crown(center, radii, tint):
-        lat = np.linspace(-np.pi / 2, np.pi / 2, 7)[:, None]
-        lon = np.linspace(0, tau, 11)[None, :]
+    def sphere(rows, columns):
+        lat = np.linspace(-np.pi / 2, np.pi / 2, rows)[:, None]
+        lon = np.linspace(0, tau, columns)[None, :]
         unit = np.stack((np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon),
-                         np.broadcast_to(np.sin(lat), (7, 11))), axis=-1)
+                         np.broadcast_to(np.sin(lat), (rows, columns))), axis=-1)
+        return unit, lat, lon
+
+    def crown(center, radii, tint):
+        unit, lat, lon = sphere(7, 11)
         # Fold the foliage into irregular lobes.
         shape = 1 + 0.09 * np.sin(lon * 4 + lat * 3) + 0.06 * np.cos(lon * 3 - lat * 4)
         points = center + unit * shape[..., None] * radii
@@ -164,23 +168,8 @@ def plant_mesh(stage, cap_segments=64):
         ring(points, normals, np.asarray(tint) * (0.83 + 0.2 * unit[..., 2:]))
 
     if stage == FUNGI:
-        stem((0, 0, -0.08), (0.045, 0, 0.82), 0.12, 0.065, (0.94, 0.95, 0.97))
-        # The underside fans out into pale, radial gills beneath the white cap.
-        angle = np.linspace(0, tau, cap_segments + 1)[None, :]
-        profile = np.array([(0.01, 0.80), (0.38, 0.63), (0.46, 0.64), (0.43, 0.76),
-                            (0.32, 0.89), (0.17, 0.98), (0.01, 1.0)])
-        r, z = profile.T[:, :, None]
-        r = r * (1 + 0.07 * np.sin(5 * angle))
-        points = np.stack((0.045 + r * np.cos(angle), r * np.sin(angle),
-                           z + 0.025 * np.sin(3 * angle)), axis=-1)
-        normals = np.cross(np.gradient(points, axis=1), np.gradient(points, axis=0))
-        normals /= np.linalg.norm(normals, axis=-1, keepdims=True)
-        colors = np.array([(0.86, 0.88, 0.90), (0.93, 0.94, 0.96), (0.96, 0.97, 0.98),
-                           (0.98, 0.99, 1.0), (1.0, 1.0, 1.0), (1.0, 1.0, 1.0),
-                           (1.0, 1.0, 1.0)])[:, None, :]
-        colors = np.broadcast_to(colors, points.shape).copy()
-        colors[:2] *= (0.83 + 0.17 * np.cos(cap_segments // 2 * angle))[..., None]
-        ring(points, normals, colors)
+        unit, _, _ = sphere(13, 25)
+        ring(unit * 0.5 + (0, 0, 0.5), unit, (1, 1, 1))
     else:
         bark = (0.34, 0.19, 0.095)
         tree = stage == TREE
@@ -289,6 +278,6 @@ class VegetationRenderer:
                 for i, plant in enumerate(plants[1:], 1):
                     x, y = plant[:2]
                     neighbor = min(plants[:i], key=lambda p: hypot(x - p[0], y - p[1]))
-                    links.append((x, y, 0, *neighbor[:2], 0, height * 0.025))
+                    links.append((x, y, plant[2] * 0.5, *neighbor[:2], neighbor[2] * 0.5, height * 0.025))
                 self.strands.draw(links)
         self.context.enable(moderngl.CULL_FACE)

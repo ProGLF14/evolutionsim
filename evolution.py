@@ -17,7 +17,7 @@ BUSH = "Bush"
 TREE = "Tree"
 FUNGUS_REACH_UM = 50
 # Required active feeder tissue time, then maximum height under Earth gravity.
-GROWTH = {FUNGI: (300, 0.42), BUSH: (1500, 1.6), TREE: (4500, 7.8)}
+GROWTH = {FUNGI: (300, 0.21), BUSH: (1500, 1.6), TREE: (4500, 7.8)}
 
 
 def connected_cells(cells):
@@ -117,9 +117,9 @@ class Fungus:
         return hypot(*(self.body.position_um[:2] - body.position_um[:2]))
 
     @property
-    def height_um(self):
-        # Volume grows with absorbed food. Height grows with its cube root.
-        return min(60, 4 + 20 * self.nutrients ** (1 / 3))
+    def diameter_um(self):
+        # Each meal adds one starting node's volume, up to eight times that volume.
+        return 10 * min(8, 1 + self.nutrients) ** (1 / 3)
 
     def feed(self, seconds):
         absorbed = 0.0

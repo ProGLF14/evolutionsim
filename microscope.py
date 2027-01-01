@@ -378,10 +378,8 @@ out vec3 skin;
 void main() {
     vec3 p = base.xyz + point * base.w;
     gl_Position = projection_view * vec4(p, 1.0);
-    vec3 n = normalize(mix(normal, vec3(0.0, 0.0, 1.0), smoothstep(0.88, 0.96, point.z)));
-    float light = 0.46 + 0.62 * max(0.0, dot(n, normalize(vec3(-0.5, 0.4, 1.0))));
+    float light = 0.58 + 0.42 * max(0.0, dot(normal, normalize(vec3(-0.5, 0.4, 1.0))));
     skin = tint * light;
-    skin += 0.32 * pow(max(0.0, dot(n, normalize(vec3(-0.4, 0.2, 1.0)))), 12.0);
 }
 """
 
@@ -419,8 +417,8 @@ class MicroscopeRenderer:
         self.fungus_program = context.program(vertex_shader=FUNGUS_VERTEX, fragment_shader=FUNGUS_FRAGMENT)
         self.fungus_data = context.buffer(reserve=4 * 4)
         self.strands = FungalStrands(context)
-        mesh = context.buffer(plant_mesh(FUNGI, cap_segments=32).tobytes())
-        self.mushrooms = context.vertex_array(
+        mesh = context.buffer(plant_mesh(FUNGI).tobytes())
+        self.nodes = context.vertex_array(
             self.fungus_program, [(mesh, "3f 3f 3f", "point", "normal", "tint"),
                                   (self.fungus_data, "4f /i", "base")]
         )
@@ -431,7 +429,7 @@ class MicroscopeRenderer:
         offset = Vec3(scope.x_m, scope.y_m, scope.height_m)
         origin = np.array(scope.colony_center - offset)
         data = []
-        caps = []
+        nodes = []
         links = []
         for cell in scope.colony.cells:
             center = (origin + cell.position_um * 1e-6) / scope.width_m
@@ -457,26 +455,27 @@ class MicroscopeRenderer:
         self.spheres.render(moderngl.POINTS, vertices=len(data))
         self.context.disable(moderngl.PROGRAM_POINT_SIZE)
         for fungus in scope.colony.ecosystem.fungi:
-            size = fungus.height_um * 1e-6 / scope.width_m
+            size = fungus.diameter_um * 1e-6 / scope.width_m
             if size * self.context.viewport[2] < 1:
                 continue
             base = (origin + fungus.body.position_um * 1e-6) / scope.width_m
             if fungus.parent:
                 root = (origin + fungus.parent.body.position_um * 1e-6) / scope.width_m
-                width = max(1.2e-6 / scope.width_m, 1 / self.context.viewport[2])
-                links.append((*root, *base, width))
+                root[2] += 0.5 * fungus.parent.diameter_um * 1e-6 / scope.width_m
+                width = max(0.7e-6 / scope.width_m, 1 / self.context.viewport[2])
+                links.append((*root, *base[:2], base[2] + 0.5 * size, width))
             if not scope.free and max(abs(base[0]), abs(base[1])) > 0.5 + size:
                 continue
-            caps.append((*base, size))
+            nodes.append((*base, size))
         self.strands.program["projection_view"].value = tuple(matrix)
         self.strands.draw(links)
-        if caps:
-            payload = np.asarray(caps, dtype="f4").tobytes()
+        if nodes:
+            payload = np.asarray(nodes, dtype="f4").tobytes()
             if self.fungus_data.size < len(payload):
                 self.fungus_data.orphan(len(payload))
             self.fungus_data.write(payload)
             self.fungus_program["projection_view"].value = tuple(matrix)
-            self.mushrooms.render(instances=len(caps))
+            self.nodes.render(instances=len(nodes))
 
     def draw(self, scope, aspect, time, fluid):
         water = scope.water_m()
