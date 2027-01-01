@@ -129,3 +129,32 @@ class EvolutionTest(unittest.TestCase):
             self.assertTrue(all(form.founder_cells >= 2 for form in ecosystem.growth.values()))
             limits.append(ecosystem.growth[TREE].length_m)
         self.assertAlmostEqual(limits[1] * 1.3, limits[0])
+
+    def test_fungus_grows_only_when_feeding_on_settled_bodies(self):
+        for dt in (0.1, 4.0):
+            ecosystem = Ecosystem(1.3, 42)
+            falling = Body(HUNTER, np.array([100., 0., 50.]), 10)
+            feeder = Body(FEEDER, np.array([0., 0., 6.]), 6)
+            bodies = [falling, feeder]
+            for _ in range(round(4 / dt)):
+                ecosystem.advance(dt, [], bodies)
+            self.assertEqual(len(ecosystem.fungi), 1)
+            fungus = ecosystem.fungi[0]
+            self.assertAlmostEqual(feeder.nutrients, 0.5)
+            self.assertEqual(falling.nutrients, 1)
+            self.assertGreater(fungus.height_um, 4)
+            half_size = fungus.height_um
+            ecosystem.advance(4, [], bodies)
+            self.assertGreater(fungus.height_um, half_size)
+            self.assertEqual(feeder.nutrients, 0)
+            full_size = fungus.height_um
+            ecosystem.advance(10, [], bodies)
+            self.assertEqual(fungus.height_um, full_size)
+            self.assertFalse(ecosystem.feeding)
+            bodies.append(Body(HUNTER, np.array([20., 0., 10.]), 10))
+            falling.sink(5, 1.3)
+            ecosystem.advance(8, [], bodies)
+            self.assertEqual(len(ecosystem.fungi), 2)
+            self.assertGreater(fungus.height_um, full_size)
+            self.assertAlmostEqual(ecosystem.fungal_nutrients, 3)
+            self.assertTrue(all(body.nutrients == 0 for body in bodies))

@@ -46,6 +46,7 @@ class Viewer(pyglet.window.Window):
         self.hunter_count = pyglet.text.Label("", font_size=11, color=(255, 130, 105, 255))
         self.events = pyglet.text.Label("", font_size=10, color=(225, 235, 245, 255))
         self.bands = pyglet.text.Label("", font_size=10, color=(255, 222, 104, 255))
+        self.fungi = pyglet.text.Label("", font_size=10, color=(219, 163, 255, 255))
         self.mutation = pyglet.text.Label("", font_size=10, color=(225, 235, 245, 255))
         self.colony_panel = pyglet.shapes.Rectangle(10, 0, 174, 79, color=(10, 22, 35, 200))
         self.title = pyglet.text.Label("Rocky world", font_size=15, weight="bold")
@@ -250,16 +251,20 @@ class Viewer(pyglet.window.Window):
                 trait = {"radius_um": "Size", "speed_um_s": "Speed",
                          "upkeep": "Upkeep", "efficiency": "Energy gain"}[name]
                 self.mutation.text = f"{species} G{generation}   ·   {trait} {change:+.1f}%"
-                self.mutation.position = (20, self.height - 160, 0)
+                self.mutation.position = (20, self.height - 183, 0)
             linked = sum(bool(cell.partners) for cell in scope.colony.cells)
             groups = len(scope.colony.ecosystem.groups)
             self.bands.text = f"Linked  {linked}    ·    Groups  {groups}"
             self.events.text = (f"Births  {scope.colony.births}   ·   Eaten  {scope.colony.meals}"
                                 f"   ·   Bodies  {len(scope.colony.bodies)}")
             self.bands.position = (20, self.height - 137, 0)
+            ecosystem = scope.colony.ecosystem
+            self.fungi.text = f"Fungi  {len(ecosystem.fungi)}    ·    Feeding  {len(ecosystem.feeding)}"
+            self.fungi.position = (20, self.height - 160, 0)
             self.colony_panel.width = max(self.events.content_width, self.bands.content_width,
+                                          self.fungi.content_width,
                                           self.mutation.content_width if mutation else 0) + 20
-            self.colony_panel.height = 126 if mutation else 102
+            self.colony_panel.height = 149 if mutation else 125
             self.colony_panel.y = self.height - 51 - self.colony_panel.height
             self.colony_panel.draw()
             feeders, hunters = scope.colony.counts()
@@ -272,6 +277,7 @@ class Viewer(pyglet.window.Window):
             self.hunter_count.draw()
             self.events.draw()
             self.bands.draw()
+            self.fungi.draw()
             if mutation:
                 self.mutation.draw()
         water = scope.water_m()

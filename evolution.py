@@ -1,7 +1,7 @@
 """Living cell groups and their animal, fungal and plant descendants."""
 
-from dataclasses import dataclass
-from math import sqrt
+from dataclasses import dataclass, field
+from math import hypot, sqrt
 
 import numpy as np
 
@@ -15,6 +15,7 @@ DINOSAUR_LENGTH_M = 2.0
 FUNGI = "Fungi"
 BUSH = "Bush"
 TREE = "Tree"
+FUNGUS_REACH_UM = 50
 # Required active feeder tissue time, then maximum height under Earth gravity.
 GROWTH = {FUNGI: (300, 0.42), BUSH: (1500, 1.6), TREE: (4500, 7.8)}
 
@@ -104,6 +105,33 @@ class Animal:
 
 
 @dataclass
+class Fungus:
+    """A microscopic decomposer rooted on a settled cell membrane."""
+
+    body: object
+    food: list = field(default_factory=list)
+    nutrients: float = 0.0
+
+    def distance_to(self, body):
+        return hypot(*(self.body.position_um[:2] - body.position_um[:2]))
+
+    @property
+    def height_um(self):
+        # Volume grows with absorbed food. Height grows with its cube root.
+        return min(60, 4 + 20 * self.nutrients ** (1 / 3))
+
+    def feed(self, seconds):
+        absorbed = 0.0
+        for body in self.food:
+            portion = min(body.nutrients, seconds / 8 + 1e-14)
+            body.nutrients -= portion
+            absorbed += portion
+        self.food = [body for body in self.food if body.nutrients > 0]
+        self.nutrients += absorbed
+        return absorbed
+
+
+@dataclass
 class Growth:
     stage: str
     limit_m: float
@@ -137,6 +165,10 @@ class Ecosystem:
         self.growth = {}
         self.animals = {}
         self.development = 0.0
+        self.fungi = []
+        self.feeding = []
+        self.unsettled = []
+        self.fungal_nutrients = 0.0
         self.next_body = 0
 
     @property
@@ -173,6 +205,7 @@ class Ecosystem:
     def advance(self, seconds, cells, bodies):
         self.update_groups(cells, seconds)
         self.advance_animals(seconds, cells)
+        self.feed_fungi(seconds, bodies)
         # Only feeder groups contribute to the growth of land vegetation.
         feeders = [group for group in self.groups if group.members[0].kind == FEEDER]
         if feeders:
@@ -181,7 +214,7 @@ class Ecosystem:
             for stage, (threshold, height) in GROWTH.items():
                 if stage in self.growth or self.development < threshold:
                     continue
-                if stage == FUNGI and not bodies:
+                if stage == FUNGI and not self.fungi:
                     continue
                 members = max(feeders, key=lambda group: len(group.members)).members
                 traits = members[0].traits
@@ -190,22 +223,35 @@ class Ecosystem:
 
         for form in self.growth.values():
             if form.stage == FUNGI:
-                # Decomposition consumes the organic fraction, leaving a shell.
-                available = seconds / 30
-                while available > 0 and self.next_body < len(bodies):
-                    body = bodies[self.next_body]
-                    if not body.settled:
-                        break
-                    consumed = min(available, body.nutrients)
-                    body.nutrients -= consumed
-                    form.nutrients += consumed
-                    available -= consumed
-                    if body.nutrients <= 0:
-                        self.next_body += 1
+                # Land growth uses the nutrients already absorbed at the vent.
+                form.nutrients = self.fungal_nutrients
                 form.advance(max(0, min(seconds, form.nutrients * 30 - form.age)), self.rng)
             else:
                 # Once established, rooted plants grow independently of the vent.
                 form.advance(seconds, self.rng)
+
+    def feed_fungi(self, seconds, bodies):
+        # Only revisit bodies still sinking or being digested.
+        self.unsettled.extend(bodies[self.next_body:])
+        self.next_body = len(bodies)
+        waiting = []
+        for body in self.unsettled:
+            if not body.settled:
+                waiting.append(body)
+            elif body.nutrients > 0:
+                # Nearby remains feed the same mycelium. A new spore takes root
+                # only when the body lies beyond every existing colony's reach.
+                fungus = min(self.fungi, key=lambda f: f.distance_to(body), default=None)
+                if fungus is None or fungus.distance_to(body) > FUNGUS_REACH_UM:
+                    fungus = Fungus(body)
+                    self.fungi.append(fungus)
+                if not fungus.food:
+                    self.feeding.append(fungus)
+                fungus.food.append(body)
+        self.unsettled = waiting
+        for fungus in self.feeding:
+            self.fungal_nutrients += fungus.feed(seconds)
+        self.feeding = [fungus for fungus in self.feeding if fungus.food]
 
     def advance_animals(self, seconds, cells):
         for group in self.groups:

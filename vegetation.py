@@ -61,7 +61,7 @@ void main() {
 """
 
 
-def plant_mesh(stage):
+def plant_mesh(stage, cap_segments=64):
     """Use a unit height so the model can scale each individual as it grows."""
     parts = []
     rng = np.random.default_rng(84)
@@ -97,7 +97,7 @@ def plant_mesh(stage):
     if stage == FUNGI:
         stem((0, 0, -0.08), (0.045, 0, 0.82), 0.12, 0.065, (0.90, 0.76, 0.55))
         # The underside fans out into pale, radial gills beneath the red cap.
-        angle = np.linspace(0, tau, 65)[None, :]
+        angle = np.linspace(0, tau, cap_segments + 1)[None, :]
         profile = np.array([(0.01, 0.80), (0.38, 0.63), (0.46, 0.64), (0.43, 0.76),
                             (0.32, 0.89), (0.17, 0.98), (0.01, 1.0)])
         r, z = profile.T[:, :, None]
@@ -110,7 +110,7 @@ def plant_mesh(stage):
                            (0.9, 0.29, 0.1), (0.77, 0.14, 0.04), (0.65, 0.1, 0.05),
                            (0.55, 0.1, 0.04)])[:, None, :]
         colors = np.broadcast_to(colors, points.shape).copy()
-        colors[:2] *= (0.83 + 0.17 * np.cos(32 * angle))[..., None]
+        colors[:2] *= (0.83 + 0.17 * np.cos(cap_segments // 2 * angle))[..., None]
         ring(points, normals, colors)
     else:
         bark = (0.34, 0.19, 0.095)
