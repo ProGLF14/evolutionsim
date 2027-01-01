@@ -44,6 +44,7 @@ class Viewer(pyglet.window.Window):
         self.map_pin = pyglet.shapes.Circle(0, 0, 4, color=(255, 235, 157))
         self.feeder_count = pyglet.text.Label("", font_size=11, color=(70, 239, 185, 255))
         self.hunter_count = pyglet.text.Label("", font_size=11, color=(255, 130, 105, 255))
+        self.hunter_trait = pyglet.text.Label("", font_size=10, color=(255, 174, 141, 255))
         self.events = pyglet.text.Label("", font_size=10, color=(225, 235, 245, 255))
         self.bands = pyglet.text.Label("", font_size=10, color=(255, 222, 104, 255))
         self.fungi = pyglet.text.Label("", font_size=10, color=(255, 255, 255, 255))
@@ -261,10 +262,17 @@ class Viewer(pyglet.window.Window):
             ecosystem = scope.colony.ecosystem
             self.fungi.text = f"Fungi  {len(ecosystem.fungi)}    ·    Feeding  {len(ecosystem.feeding)}"
             self.fungi.position = (20, self.height - 160, 0)
+            hunter_trait = scope.colony.last_hunter_mutation
+            if hunter_trait:
+                self.hunter_trait.text = f"Hunter   ·   {hunter_trait}   ·   Twin births  {scope.colony.twin_births}"
+                self.hunter_trait.position = (20, self.height - 206, 0)
             self.colony_panel.width = max(self.events.content_width, self.bands.content_width,
                                           self.fungi.content_width,
+                                          self.hunter_trait.content_width if hunter_trait else 0,
                                           self.mutation.content_width if mutation else 0) + 20
             self.colony_panel.height = 149 if mutation else 125
+            if hunter_trait:
+                self.colony_panel.height += 23
             self.colony_panel.y = self.height - 51 - self.colony_panel.height
             self.colony_panel.draw()
             feeders, hunters = scope.colony.counts()
@@ -280,6 +288,8 @@ class Viewer(pyglet.window.Window):
             self.fungi.draw()
             if mutation:
                 self.mutation.draw()
+            if hunter_trait:
+                self.hunter_trait.draw()
         water = scope.water_m()
         rain = self.world.water_cycle.at(scope.direction)[0]
         if fluid and fluid.temperature_c > AMBIENT_C + 0.01:

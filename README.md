@@ -93,6 +93,14 @@ Both types spend energy to stay alive and move. A cell with enough energy can di
 
 Each daughter inherits its parent's type, ability to form bonds, radius, speed, upkeep, and energy efficiency. One of the four numerical traits changes by 1–3% relative to the parent. The model keeps each trait within 30% of its founder value. Size affects capture distance, speed affects movement, upkeep affects survival, and efficiency affects the energy gained from a vent or a meal.
 
+When an ordinary hunter divides, its daughter has a 20% chance to acquire one of three mutations. Descendants inherit that mutation. A cyan ring identifies these hunters in the microscope. The panel shows the latest hunter trait and the number of twin births.
+
+- **Twins** gives a 25% chance of two daughters at a division, including the birth when the mutation first appears. The parent pays the division cost for each daughter and splits the remaining energy equally among all three cells.
+- **Long sight** extends prey detection from 130 to 165 µm.
+- **Fast digestion** reduces the wait after a meal from 12 to 10 simulated seconds.
+
+Long sight and fast digestion increase a hunter's upkeep by 50%.
+
 The microscope shows the latest offspring's generation and the change from its parent. Founders are generation zero. Each daughter is one generation beyond its parent.
 
 Cell positions are measured in micrometers relative to the vent mouth. The model uses game energy units and normally advances in 0.1-second steps of simulation time. Weather advances 15 simulated minutes per simulation second.

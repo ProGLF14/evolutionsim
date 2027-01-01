@@ -302,10 +302,12 @@ in float kind;
 in float energy;
 in float linked;
 in float health;
+in float mutated;
 out float species;
 out float reserve;
 out float bonded;
 out float hp;
+out float mutant;
 out float depth;
 out float size;
 void main() {
@@ -317,6 +319,7 @@ void main() {
     reserve = energy;
     bonded = linked;
     hp = health;
+    mutant = mutated;
 }
 """
 
@@ -326,6 +329,7 @@ in float species;
 in float reserve;
 in float bonded;
 in float hp;
+in float mutant;
 in float depth;
 in float size;
 uniform float depth_scale;
@@ -357,6 +361,10 @@ void main() {
     cell += 0.25 * glow + 0.72 * pow(max(0, dot(normal, normalize(vec3(-0.46, -0.4, 0.8)))), 36.0);
     cell += tint * (0.18 + 0.32 * reserve) * membrane;
     if (species > 1.5) cell *= 1.0 - 0.36 * smoothstep(0.2, 0.7, sin(20.0 * r));
+    if (mutant > 0.0) {
+        float ring = smoothstep(0.48, 0.53, r) * (1.0 - smoothstep(0.62, 0.67, r));
+        cell = mix(cell, vec3(0.45, 0.94, 1.0), ring);
+    }
     if (bonded > 0.0) {
         float ring = smoothstep(0.75, 0.90, r) * (1.0 - smoothstep(0.94, 1.0, r));
         cell = mix(cell, vec3(1.0, 0.84, 0.28), 0.68 * ring);
@@ -409,10 +417,11 @@ class MicroscopeRenderer:
         )
         self.cell_program = context.program(vertex_shader=CELL_VERTEX, fragment_shader=CELL_FRAGMENT)
         self.cell_program["depth_scale"].value = NEAR * FAR / (FAR - NEAR)
-        self.cell_data = context.buffer(reserve=8 * 4)
+        self.cell_data = context.buffer(reserve=9 * 4)
         self.spheres = context.vertex_array(
             self.cell_program,
-            [(self.cell_data, "3f 1f 1f 1f 1f 1f", "center", "radius", "kind", "energy", "linked", "health")]
+            [(self.cell_data, "3f 1f 1f 1f 1f 1f 1f", "center", "radius", "kind", "energy",
+              "linked", "health", "mutated")]
         )
         self.fungus_program = context.program(vertex_shader=FUNGUS_VERTEX, fragment_shader=FUNGUS_FRAGMENT)
         self.fungus_data = context.buffer(reserve=4 * 4)
@@ -435,14 +444,14 @@ class MicroscopeRenderer:
             center = (origin + cell.position_um * 1e-6) / scope.width_m
             radius = cell.radius_um * 1e-6 / scope.width_m
             data.append((*center, radius, cell.kind, min(1.0, cell.energy / 20),
-                         bool(cell.partners), cell.hp / cell.max_hp))
+                         bool(cell.partners), cell.hp / cell.max_hp, bool(cell.hunter_mutation)))
         for body in scope.colony.bodies:
             radius = body.radius_um * body.nutrients ** (1 / 3) * 1e-6 / scope.width_m
             if not scope.free and (abs(origin[0] + body.position_um[0] * 1e-6) > scope.width_m * (0.5 + radius)
                                    or abs(origin[1] + body.position_um[1] * 1e-6) > scope.width_m * (0.5 + radius)):
                 continue
             center = (origin + body.position_um * 1e-6) / scope.width_m
-            data.append((*center, radius, body.kind, body.nutrients, 0, 0))
+            data.append((*center, radius, body.kind, body.nutrients, 0, 0, 0))
         if not data:
             return
         payload = np.asarray(data, dtype="f4").tobytes()

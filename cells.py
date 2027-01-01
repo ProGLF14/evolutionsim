@@ -21,6 +21,11 @@ JOIN_RANGE_UM = 45.0
 CONTACT_FRACTION = 0.90
 BASE_HP = {FEEDER: 6, HUNTER: 12}
 BASE_ATTACK = {FEEDER: 1, HUNTER: 6}
+TWINS = "Twins"
+LONG_SIGHT = "Long sight"
+FAST_DIGESTION = "Fast digestion"
+HUNTER_MUTATION_CHANCE = 0.20
+TWIN_CHANCE = 0.25
 
 
 @dataclass(frozen=True)
@@ -63,6 +68,7 @@ class Cell:
     damage: float = 0.0
     attack_cooldown: float = 0.0
     bond_age: float = 0.0
+    hunter_mutation: str | None = None
 
     def __post_init__(self):
         if self.traits is None:
@@ -71,6 +77,21 @@ class Cell:
     @property
     def radius_um(self):
         return self.traits.radius_um
+
+    @property
+    def sight_um(self):
+        return 165 if self.hunter_mutation == LONG_SIGHT else 130
+
+    @property
+    def digestion_seconds(self):
+        return 10.0 if self.hunter_mutation == FAST_DIGESTION else 12.0
+
+    @property
+    def upkeep(self):
+        # Maintaining a larger sensory field or quicker digestion consumes energy.
+        if self.hunter_mutation in (LONG_SIGHT, FAST_DIGESTION):
+            return self.traits.upkeep * 1.5
+        return self.traits.upkeep
 
     @property
     def attack(self):
@@ -117,6 +138,7 @@ class Colony:
         self.vent = vent
         self.rng = np.random.default_rng(seed)
         self.band_rng = np.random.default_rng([*np.atleast_1d(seed).tolist(), 21])
+        self.mutation_rng = np.random.default_rng([*np.atleast_1d(seed).tolist(), 37])
         self.encounters = {FEEDER: set(), HUNTER: set()}
         self.approaching = {FEEDER: set(), HUNTER: set()}
         self.ecosystem = Ecosystem(gravity_g, seed)
@@ -124,6 +146,8 @@ class Colony:
         self.bodies = []
         self.births = self.meals = self.starved = 0
         self.last_mutation = None
+        self.last_hunter_mutation = None
+        self.twin_births = 0
         self.elapsed = 0.0
         for kind, count in ((FEEDER, 32), (HUNTER, 4)):
             for _ in range(count):
@@ -214,7 +238,7 @@ class Colony:
             distance = np.linalg.norm(delta)
             for cell in group:
                 cell.position_um += delta
-                cell.energy -= dt * cell.traits.upkeep + MOVE_COST * distance
+                cell.energy -= dt * cell.upkeep + MOVE_COST * distance
                 cell.age += dt
 
     def step(self, dt=STEP):
@@ -249,7 +273,7 @@ class Colony:
                 index = distances.argmin()
             else:
                 index = None
-            if index is not None and distances[index] <= 130:
+            if index is not None and distances[index] <= hunter.sight_um:
                 hunter.velocity = offsets[index] / dt
                 self.limit_speed(hunter)
                 targets[hunter] = feeders[index]
@@ -265,7 +289,7 @@ class Colony:
                     prey.damage += hunter.attack
                     if prey.hp == 0:
                         hunter.energy += max(0, prey.energy) * hunter.traits.efficiency
-                        hunter.digesting = 12.0
+                        hunter.digesting = hunter.digestion_seconds
                         feeders.remove(prey)
                         self.meals += 1
                     else:
@@ -284,10 +308,32 @@ class Colony:
                 continue
             self.cells.append(cell)
             if cell.energy >= DIVISION_ENERGY[cell.kind] and cell.age >= 8:
-                child = self.divide(cell)
-                self.cells.append(child)
-                self.births += 1
+                offspring = self.reproduce(cell)
+                self.cells.extend(offspring)
+                self.births += len(offspring)
         self.ecosystem.advance(dt, self.cells, self.bodies)
+
+    def reproduce(self, parent):
+        child = self.divide(parent)
+        if child.hunter_mutation != TWINS or self.mutation_rng.random() >= TWIN_CHANCE:
+            return [child]
+
+        # A second daughter costs another division. All three share the reserve.
+        energy = (parent.energy + child.energy - DIVISION_COST) / 3
+        parent.energy = child.energy = energy
+        # Place the twin beside the parent, perpendicular to the first daughter.
+        offset = child.position_um - parent.position_um
+        side = np.array([-offset[1], offset[0], 0.0])
+        if not np.any(side):
+            side[0] = 1.0
+        side *= (parent.radius_um + child.radius_um) / np.linalg.norm(side)
+        twin = Cell(HUNTER, parent.position_um + side, parent.velocity.copy(), energy,
+                    traits=child.traits, generation=child.generation, can_band=child.can_band,
+                    hunter_mutation=child.hunter_mutation)
+        twin.position_um[2] = max(twin.radius_um, twin.position_um[2])
+        self.twin_births += 1
+        self.last_hunter_mutation = TWINS
+        return [child, twin]
 
     def divide(self, parent):
         parent.energy = (parent.energy - DIVISION_COST) / 2
@@ -300,7 +346,11 @@ class Colony:
             parent.position_um -= shift
         child = Cell(parent.kind, parent.position_um + 2 * shift, -parent.velocity,
                      parent.energy, traits=traits, generation=parent.generation + 1,
-                     can_band=parent.can_band)
+                     can_band=parent.can_band, hunter_mutation=parent.hunter_mutation)
+        if parent.kind == HUNTER and child.hunter_mutation is None:
+            if self.mutation_rng.random() < HUNTER_MUTATION_CHANCE:
+                child.hunter_mutation = str(self.mutation_rng.choice((TWINS, LONG_SIGHT, FAST_DIGESTION)))
+                self.last_hunter_mutation = child.hunter_mutation
         parent.position_um[2] = max(parent.radius_um, parent.position_um[2])
         child.position_um[2] = max(child.radius_um, child.position_um[2])
         self.last_mutation = (child.kind, child.generation, name, change)
