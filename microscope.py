@@ -335,7 +335,7 @@ void main() {
     float r = length(p);
     if (hp == 0.0) {
         gl_FragDepth = gl_FragCoord.z;
-        // Collapsed, torn membranes remain after the organic material is gone.
+        // The torn membrane shrinks as the fungus consumes the body.
         float edge = 0.86 + 0.08 * sin(7.0 * atan(p.y, p.x)) + 0.06 * sin(17.0 * p.x);
         if (r > edge || (r < 0.65 && p.x + 0.45 * p.y > 0.05)) discard;
         vec3 husk = mix(vec3(0.38, 0.33, 0.27), vec3(0.78, 0.68, 0.49), reserve);
@@ -437,7 +437,7 @@ class MicroscopeRenderer:
             data.append((*center, radius, cell.kind, min(1.0, cell.energy / 20),
                          bool(cell.partners), cell.hp / cell.max_hp))
         for body in scope.colony.bodies:
-            radius = body.radius_um * 1e-6 / scope.width_m
+            radius = body.radius_um * body.nutrients ** (1 / 3) * 1e-6 / scope.width_m
             if not scope.free and (abs(origin[0] + body.position_um[0] * 1e-6) > scope.width_m * (0.5 + radius)
                                    or abs(origin[1] + body.position_um[1] * 1e-6) > scope.width_m * (0.5 + radius)):
                 continue
@@ -458,9 +458,9 @@ class MicroscopeRenderer:
             size = fungus.diameter_um * 1e-6 / scope.width_m
             if size * self.context.viewport[2] < 1:
                 continue
-            base = (origin + fungus.body.position_um * 1e-6) / scope.width_m
+            base = (origin + fungus.position_um * 1e-6) / scope.width_m
             if fungus.parent:
-                root = (origin + fungus.parent.body.position_um * 1e-6) / scope.width_m
+                root = (origin + fungus.parent.position_um * 1e-6) / scope.width_m
                 root[2] += 0.5 * fungus.parent.diameter_um * 1e-6 / scope.width_m
                 width = max(0.7e-6 / scope.width_m, 1 / self.context.viewport[2])
                 links.append((*root, *base[:2], base[2] + 0.5 * size, width))

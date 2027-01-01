@@ -104,30 +104,25 @@ class Animal:
         self.length_m = min(self.limit_m, self.length_m * growth)
 
 
-@dataclass
+@dataclass(eq=False)
 class Fungus:
-    """A microscopic decomposer rooted on a settled cell membrane."""
+    """A microscopic decomposer anchored where its first meal settled."""
 
-    body: object
+    position_um: np.ndarray
     parent: "Fungus | None" = field(default=None, repr=False)
-    food: list = field(default_factory=list)
     nutrients: float = 0.0
 
     def distance_to(self, body):
-        return hypot(*(self.body.position_um[:2] - body.position_um[:2]))
+        return hypot(*(self.position_um[:2] - body.position_um[:2]))
 
     @property
     def diameter_um(self):
         # Each meal adds one starting node's volume, up to eight times that volume.
         return 10 * min(8, 1 + self.nutrients) ** (1 / 3)
 
-    def feed(self, seconds):
-        absorbed = 0.0
-        for body in self.food:
-            portion = min(body.nutrients, seconds / 8 + 1e-14)
-            body.nutrients -= portion
-            absorbed += portion
-        self.food = [body for body in self.food if body.nutrients > 0]
+    def feed(self, body, seconds):
+        absorbed = min(body.nutrients, seconds / 8 + 1e-14)
+        body.nutrients -= absorbed
         self.nutrients += absorbed
         return absorbed
 
@@ -167,10 +162,8 @@ class Ecosystem:
         self.animals = {}
         self.development = 0.0
         self.fungi = []
-        self.feeding = []
-        self.unsettled = []
+        self.feeding = set()
         self.fungal_nutrients = 0.0
-        self.next_body = 0
 
     @property
     def subjects(self):
@@ -232,27 +225,28 @@ class Ecosystem:
                 form.advance(seconds, self.rng)
 
     def feed_fungi(self, seconds, bodies):
-        # Only revisit bodies still sinking or being digested.
-        self.unsettled.extend(bodies[self.next_body:])
-        self.next_body = len(bodies)
-        waiting = []
-        for body in self.unsettled:
+        self.feeding.clear()
+        remaining = []
+        for body in bodies:
             if not body.settled:
-                waiting.append(body)
-            elif body.nutrients > 0:
+                remaining.append(body)
+                continue
+            if body.fungus is None:
                 # Nearby remains feed the same mycelium. A new spore takes root
                 # only when the body lies beyond every existing colony's reach.
                 fungus = min(self.fungi, key=lambda f: f.distance_to(body), default=None)
                 if fungus is None or fungus.distance_to(body) > FUNGUS_REACH_UM:
-                    fungus = Fungus(body, parent=fungus)
+                    fungus = Fungus(body.position_um.copy(), parent=fungus)
                     self.fungi.append(fungus)
-                if not fungus.food:
-                    self.feeding.append(fungus)
-                fungus.food.append(body)
-        self.unsettled = waiting
-        for fungus in self.feeding:
-            self.fungal_nutrients += fungus.feed(seconds)
-        self.feeding = [fungus for fungus in self.feeding if fungus.food]
+                body.fungus = fungus
+            self.fungal_nutrients += body.fungus.feed(body, seconds)
+            if body.nutrients > 0:
+                self.feeding.add(body.fungus)
+                remaining.append(body)
+        bodies[:] = remaining
+        if not bodies:
+            self.fungi.clear()
+            self.growth.pop(FUNGI, None)
 
     def advance_animals(self, seconds, cells):
         for group in self.groups:

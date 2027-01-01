@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from evolution import Ecosystem, FEEDER, HUNTER, connected_cells
+from evolution import Ecosystem, FEEDER, HUNTER, Fungus, connected_cells
 
 STEP = 0.1
 UPKEEP = 0.24
@@ -100,6 +100,7 @@ class Body:
     position_um: np.ndarray
     radius_um: float
     nutrients: float = 1.0
+    fungus: Fungus | None = field(default=None, repr=False)
 
     @property
     def settled(self):
@@ -121,7 +122,6 @@ class Colony:
         self.ecosystem = Ecosystem(gravity_g, seed)
         self.cells = []
         self.bodies = []
-        self.sinking = []
         self.births = self.meals = self.starved = 0
         self.last_mutation = None
         self.elapsed = 0.0
@@ -218,10 +218,9 @@ class Colony:
                 cell.age += dt
 
     def step(self, dt=STEP):
-        if self.sinking:
-            for body in self.sinking:
+        for body in self.bodies:
+            if not body.settled:
                 body.sink(dt, self.ecosystem.gravity_g)
-            self.sinking = [body for body in self.sinking if not body.settled]
         feeders = [cell for cell in self.cells if cell.kind == FEEDER]
         hunters = [cell for cell in self.cells if cell.kind == HUNTER]
         self.form_bands(FEEDER, feeders)
@@ -276,8 +275,6 @@ class Colony:
             if cell.energy <= 0 or cell.hp <= 0:
                 body = Body(cell.kind, cell.position_um.copy(), cell.radius_um)
                 self.bodies.append(body)
-                if not body.settled:
-                    self.sinking.append(body)
                 for partner in tuple(cell.partners):
                     cell.unlink(partner)
         self.cells = []

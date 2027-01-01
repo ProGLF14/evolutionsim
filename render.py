@@ -3,7 +3,7 @@
 import moderngl
 import numpy as np
 
-from evolution import Growth
+from evolution import FUNGI, Growth
 from flight import LOCAL_RANGE_KM
 from terrain import ROCK_DETAIL
 from vegetation import VegetationRenderer
@@ -144,6 +144,7 @@ uniform bool specimen;
 uniform vec3 origin;
 uniform float time;
 uniform sampler2D cover;
+uniform bool fungi_present;
 in vec3 point;
 in vec3 surface_normal;
 in float height;
@@ -214,7 +215,7 @@ void main() {
         vec2 coordinates = vec2(atan(radial.x, radial.z) / 6.2831853 + 0.5,
                                 asin(clamp(radial.y, -1.0, 1.0)) / 3.14159265 + 0.5);
         float growth = texture(cover, coordinates).r;
-        float fungi = smoothstep(0.1, 0.55, -growth * (1.0 + medium.x + fine.y));
+        float fungi = fungi_present ? smoothstep(0.1, 0.55, -growth * (1.0 + medium.x + fine.y)) : 0.0;
         lit = mix(lit, vec3(0.65, 0.43, 0.19) * (0.3 + 0.8 * sun), fungi);
         float green = smoothstep(0.24, 0.72, growth + growth * (medium.x + fine.y) * 0.65);
         vec3 plants = mix(vec3(0.09, 0.24, 0.105), vec3(0.39, 0.48, 0.14), coarse.x + 0.5);
@@ -366,6 +367,9 @@ class Globe:
         program["time"].value = time
         program["flying"].value = flight is not None
         program["specimen"].value = specimen is not None
+        # The cover texture updates every 300 seconds. Hide extinct patches immediately.
+        program["fungi_present"].value = any(FUNGI in colony.ecosystem.growth
+                                             for colony in self.world.colonies.values())
         if not looking_up:
             program["water"].value = False
             surface.render()
