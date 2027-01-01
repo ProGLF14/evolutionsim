@@ -91,7 +91,7 @@ class EvolutionTest(unittest.TestCase):
         self.assertEqual(ecosystem.animals[HUNTER].generation, 1)
         self.assertEqual(ecosystem.animals[HUNTER].limit_m, 8.0)
 
-    def test_fungi_finish_eating_after_the_last_living_cell_dies(self):
+    def test_fungi_disappear_when_the_last_living_cell_dies(self):
         vent = Mock(heat_kw=20000)
         vent.plume_strength.return_value = 1
         colony = Colony(vent, 42)
@@ -100,19 +100,22 @@ class EvolutionTest(unittest.TestCase):
         colony.step()
         self.assertEqual(colony.meals, 1)
         self.assertEqual(len(colony.bodies), 1)
+        colony.advance(6)
+        self.assertEqual(len(colony.ecosystem.feeding), 1)
+        self.assertEqual(len(colony.ecosystem.fungi), 1)
+        remaining = colony.bodies[0].nutrients
+        self.assertLess(remaining, 1)
         hunter.energy = 0
         colony.step()
         self.assertEqual(colony.counts(), (0, 0))
         self.assertEqual([body.kind for body in colony.bodies], [FEEDER, HUNTER])
-        colony.advance(8, accelerated=True)
-        self.assertTrue(all(body.settled for body in colony.bodies))
-        self.assertEqual(len(colony.ecosystem.feeding), 1)
-        self.assertEqual(len(colony.bodies), 1)
-        colony.advance(4, accelerated=True)
-        self.assertFalse(colony.bodies)
         self.assertFalse(colony.ecosystem.fungi)
         self.assertFalse(colony.ecosystem.feeding)
-        self.assertAlmostEqual(colony.ecosystem.fungal_nutrients, 2)
+        self.assertTrue(all(body.fungus is None for body in colony.bodies))
+        colony.advance(40, accelerated=True)
+        self.assertTrue(all(body.settled for body in colony.bodies))
+        self.assertEqual([body.nutrients for body in colony.bodies], [remaining, 1])
+        self.assertFalse(colony.ecosystem.fungi)
 
     def test_feeder_branches_and_gravity(self):
         limits = []
@@ -129,6 +132,9 @@ class EvolutionTest(unittest.TestCase):
             ecosystem.advance(4, [a, b], bodies)
             self.assertEqual(list(ecosystem.growth), [FUNGI])
             self.assertTrue(body.settled)
+            ecosystem.advance(1, [], bodies)
+            self.assertNotIn(FUNGI, ecosystem.growth)
+            self.assertFalse(ecosystem.fungi)
             ecosystem.advance(5000, [a, b], bodies)
             self.assertEqual(body.nutrients, 0)
             self.assertEqual(list(ecosystem.growth), [BUSH])
@@ -141,7 +147,7 @@ class EvolutionTest(unittest.TestCase):
     def test_fungal_strands_connect_each_new_node_to_its_nearest_neighbor(self):
         ecosystem = Ecosystem(1.3, 42)
         bodies = [Body(FEEDER, np.array([x, 0., 6.]), 6) for x in (0, 160, 65, 225)]
-        ecosystem.advance(1, [], bodies)
+        ecosystem.advance(1, [cell(0)], bodies)
         a, b, c, d = ecosystem.fungi
         self.assertLess(a.diameter_um, 2 * cell(0).radius_um)
         self.assertIsNone(a.parent)
@@ -154,36 +160,37 @@ class EvolutionTest(unittest.TestCase):
             ecosystem = Ecosystem(1.3, 42)
             falling = Body(HUNTER, np.array([100., 0., 50.]), 10)
             feeder = Body(FEEDER, np.array([0., 0., 6.]), 6)
+            living = [cell(0)]
             bodies = [falling, feeder]
             for _ in range(round(4 / dt)):
-                ecosystem.advance(dt, [], bodies)
+                ecosystem.advance(dt, living, bodies)
             self.assertEqual(len(ecosystem.fungi), 1)
             fungus = ecosystem.fungi[0]
             self.assertAlmostEqual(feeder.nutrients, 0.5)
             self.assertEqual(falling.nutrients, 1)
             self.assertGreater(fungus.diameter_um, 10)
             half_size = fungus.diameter_um
-            ecosystem.advance(4, [], bodies)
+            ecosystem.advance(4, living, bodies)
             self.assertGreater(fungus.diameter_um, half_size)
             self.assertEqual(feeder.nutrients, 0)
             self.assertEqual(bodies, [falling])
             full_size = fungus.diameter_um
-            ecosystem.advance(10, [], bodies)
+            ecosystem.advance(10, living, bodies)
             self.assertEqual(fungus.diameter_um, full_size)
             self.assertFalse(ecosystem.feeding)
             bodies.append(Body(HUNTER, np.array([20., 0., 10.]), 10))
             falling.sink(5, 1.3)
-            ecosystem.advance(4, [], bodies)
+            ecosystem.advance(4, living, bodies)
             self.assertEqual(len(ecosystem.fungi), 2)
             self.assertIsNone(fungus.parent)
             self.assertIs(ecosystem.fungi[1].parent, fungus)
             self.assertGreater(fungus.diameter_um, full_size)
-            ecosystem.advance(4, [], bodies)
+            ecosystem.advance(4, living, bodies)
             self.assertAlmostEqual(ecosystem.fungal_nutrients, 3)
             self.assertFalse(bodies)
             self.assertFalse(ecosystem.fungi)
             bodies.append(Body(FEEDER, np.array([0., 0., 6.]), 6))
-            ecosystem.advance(dt, [], bodies)
+            ecosystem.advance(dt, living, bodies)
             self.assertEqual(len(ecosystem.fungi), 1)
             self.assertIsNone(ecosystem.fungi[0].parent)
             self.assertLess(ecosystem.fungi[0].diameter_um, full_size)

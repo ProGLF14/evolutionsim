@@ -199,7 +199,15 @@ class Ecosystem:
     def advance(self, seconds, cells, bodies):
         self.update_groups(cells, seconds)
         self.advance_animals(seconds, cells)
-        self.feed_fungi(seconds, bodies)
+        if cells and bodies:
+            self.feed_fungi(seconds, bodies)
+        if not cells or not bodies:
+            # Extinction ends the network even if it was still digesting a cell.
+            for body in bodies:
+                body.fungus = None
+            self.feeding.clear()
+            self.fungi.clear()
+            self.growth.pop(FUNGI, None)
         # Only feeder groups contribute to the growth of land vegetation.
         feeders = [group for group in self.groups if group.members[0].kind == FEEDER]
         if feeders:
@@ -244,9 +252,6 @@ class Ecosystem:
                 self.feeding.add(body.fungus)
                 remaining.append(body)
         bodies[:] = remaining
-        if not bodies:
-            self.fungi.clear()
-            self.growth.pop(FUNGI, None)
 
     def advance_animals(self, seconds, cells):
         for group in self.groups:
