@@ -61,6 +61,75 @@ void main() {
 """
 
 
+STRAND_VERTEX = """
+in float width;
+out float brightness;
+void main() {
+    // Two vertices per step make a narrow, gently curved strand between stems.
+    float t = float(gl_VertexID / 2) / 24.0;
+    float side = float(gl_VertexID % 2) * 2.0 - 1.0;
+    vec2 delta = tip.xy - root.xy;
+    vec2 across = normalize(vec2(-delta.y, delta.x));
+    float bend = min(length(delta) * 0.04, 5.0 * width);
+    float wave = sin(3.14159 * t) * (0.6 + sin(8.0 * t));
+    vec3 p = mix(root, tip, t);
+    p.xy += across * (bend * wave + side * width * 0.5);
+    p.z += width * (0.5 + 2.0 * sin(3.14159 * t));
+    brightness = 0.94 + 0.06 * side;
+    gl_Position = projection_view * vec4(strand_position(p, t), 1.0);
+}
+"""
+
+STRAND_FRAGMENT = """
+#version 330
+in float brightness;
+out vec4 pixel;
+void main() {
+    pixel = vec4(vec3(brightness), 1.0);
+}
+"""
+
+
+class FungalStrands:
+    def __init__(self, context, terrain_shader=None):
+        if terrain_shader:
+            vertex = VERTEX + terrain_shader + """
+                in vec3 root, tip;
+                float stem_height(vec2 location) {
+                    vec3 offset = east * location.x + north * location.y;
+                    return local_height(normalize(center + offset / radius));
+                }
+                vec3 strand_position(vec3 p, float t) {
+                    // Match the two stem bases without following every rock grain.
+                    float reference = specimen ? local_height(center) : ground;
+                    float height = mix(stem_height(root.xy), stem_height(tip.xy), t);
+                    return east * p.x + north * p.y + center * (height - reference + p.z);
+                }
+            """
+        else:
+            vertex = """
+                #version 330
+                uniform mat4 projection_view;
+                in vec3 root, tip;
+                vec3 strand_position(vec3 p, float t) { return p; }
+            """
+        self.program = context.program(vertex_shader=vertex + STRAND_VERTEX, fragment_shader=STRAND_FRAGMENT)
+        if terrain_shader:
+            self.program["grain"].value = 0
+            self.program["elevations"].value = 1
+        self.data = context.buffer(reserve=7 * 4)
+        self.strands = context.vertex_array(self.program, [(self.data, "3f 3f 1f /i", "root", "tip", "width")])
+
+    def draw(self, links):
+        if not links:
+            return
+        payload = np.asarray(links, dtype="f4").tobytes()
+        if len(payload) > self.data.size:
+            self.data.orphan(len(payload))
+        self.data.write(payload)
+        self.strands.render(moderngl.TRIANGLE_STRIP, vertices=50, instances=len(links))
+
+
 def plant_mesh(stage, cap_segments=64):
     """Use a unit height so the model can scale each individual as it grows."""
     parts = []
@@ -95,8 +164,8 @@ def plant_mesh(stage, cap_segments=64):
         ring(points, normals, np.asarray(tint) * (0.83 + 0.2 * unit[..., 2:]))
 
     if stage == FUNGI:
-        stem((0, 0, -0.08), (0.045, 0, 0.82), 0.12, 0.065, (0.90, 0.76, 0.55))
-        # The underside fans out into pale, radial gills beneath the red cap.
+        stem((0, 0, -0.08), (0.045, 0, 0.82), 0.12, 0.065, (0.94, 0.95, 0.97))
+        # The underside fans out into pale, radial gills beneath the white cap.
         angle = np.linspace(0, tau, cap_segments + 1)[None, :]
         profile = np.array([(0.01, 0.80), (0.38, 0.63), (0.46, 0.64), (0.43, 0.76),
                             (0.32, 0.89), (0.17, 0.98), (0.01, 1.0)])
@@ -106,9 +175,9 @@ def plant_mesh(stage, cap_segments=64):
                            z + 0.025 * np.sin(3 * angle)), axis=-1)
         normals = np.cross(np.gradient(points, axis=1), np.gradient(points, axis=0))
         normals /= np.linalg.norm(normals, axis=-1, keepdims=True)
-        colors = np.array([(0.9, 0.75, 0.5), (0.97, 0.79, 0.54), (0.95, 0.55, 0.25),
-                           (0.9, 0.29, 0.1), (0.77, 0.14, 0.04), (0.65, 0.1, 0.05),
-                           (0.55, 0.1, 0.04)])[:, None, :]
+        colors = np.array([(0.86, 0.88, 0.90), (0.93, 0.94, 0.96), (0.96, 0.97, 0.98),
+                           (0.98, 0.99, 1.0), (1.0, 1.0, 1.0), (1.0, 1.0, 1.0),
+                           (1.0, 1.0, 1.0)])[:, None, :]
         colors = np.broadcast_to(colors, points.shape).copy()
         colors[:2] *= (0.83 + 0.17 * np.cos(cap_segments // 2 * angle))[..., None]
         ring(points, normals, colors)
@@ -176,6 +245,7 @@ class VegetationRenderer:
         self.program["elevations"].value = 1
         self.instances = context.buffer(reserve=4 * 4 * 128)
         self.meshes = {}
+        self.strands = FungalStrands(context, terrain_shader)
 
     def mesh(self, stage):
         if stage not in self.meshes:
@@ -190,7 +260,10 @@ class VegetationRenderer:
             return
         for name in ("projection_view", "center", "east", "north", "radius", "ground",
                      "span", "sea_level", "flying", "specimen", "layers"):
-            self.program[name].write(terrain[name].read())
+            value = terrain[name].read()
+            self.program[name].write(value)
+            if FUNGI in forms and name in self.strands.program:
+                self.strands.program[name].write(value)
         self.program["light"].value = tuple(light)
         self.context.disable(moderngl.CULL_FACE)
         for stage, form in forms.items():
@@ -211,4 +284,11 @@ class VegetationRenderer:
                 plants = local_stand(terrain["center"].value, terrain["radius"].value, stage, height)
             self.instances.write(np.asarray(plants, dtype="f4").tobytes())
             self.mesh(stage).render(instances=len(plants))
+            if stage == FUNGI:
+                links = []
+                for i, plant in enumerate(plants[1:], 1):
+                    x, y = plant[:2]
+                    neighbor = min(plants[:i], key=lambda p: hypot(x - p[0], y - p[1]))
+                    links.append((x, y, 0, *neighbor[:2], 0, height * 0.025))
+                self.strands.draw(links)
         self.context.enable(moderngl.CULL_FACE)

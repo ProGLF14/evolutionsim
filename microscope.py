@@ -8,7 +8,7 @@ from pyglet.math import Mat4, Vec3
 from pyglet.window import key
 
 from evolution import FUNGI
-from vegetation import plant_mesh
+from vegetation import FungalStrands, plant_mesh
 from vents import AMBIENT_C, MAX_VENTS
 
 NEAR, FAR = 0.001, 32
@@ -380,8 +380,7 @@ void main() {
     gl_Position = projection_view * vec4(p, 1.0);
     vec3 n = normalize(mix(normal, vec3(0.0, 0.0, 1.0), smoothstep(0.88, 0.96, point.z)));
     float light = 0.46 + 0.62 * max(0.0, dot(n, normalize(vec3(-0.5, 0.4, 1.0))));
-    vec3 cap = mix(vec3(0.45, 0.17, 0.77), vec3(0.94, 0.65, 1.0), tint.g);
-    skin = mix(cap, vec3(1.0, 0.86, 0.72), smoothstep(0.49, 0.75, tint.g)) * light;
+    skin = tint * light;
     skin += 0.32 * pow(max(0.0, dot(n, normalize(vec3(-0.4, 0.2, 1.0)))), 12.0);
 }
 """
@@ -419,6 +418,7 @@ class MicroscopeRenderer:
         )
         self.fungus_program = context.program(vertex_shader=FUNGUS_VERTEX, fragment_shader=FUNGUS_FRAGMENT)
         self.fungus_data = context.buffer(reserve=4 * 4)
+        self.strands = FungalStrands(context)
         mesh = context.buffer(plant_mesh(FUNGI, cap_segments=32).tobytes())
         self.mushrooms = context.vertex_array(
             self.fungus_program, [(mesh, "3f 3f 3f", "point", "normal", "tint"),
@@ -432,6 +432,7 @@ class MicroscopeRenderer:
         origin = np.array(scope.colony_center - offset)
         data = []
         caps = []
+        links = []
         for cell in scope.colony.cells:
             center = (origin + cell.position_um * 1e-6) / scope.width_m
             radius = cell.radius_um * 1e-6 / scope.width_m
@@ -460,9 +461,15 @@ class MicroscopeRenderer:
             if size * self.context.viewport[2] < 1:
                 continue
             base = (origin + fungus.body.position_um * 1e-6) / scope.width_m
+            if fungus.parent:
+                root = (origin + fungus.parent.body.position_um * 1e-6) / scope.width_m
+                width = max(1.2e-6 / scope.width_m, 1 / self.context.viewport[2])
+                links.append((*root, *base, width))
             if not scope.free and max(abs(base[0]), abs(base[1])) > 0.5 + size:
                 continue
             caps.append((*base, size))
+        self.strands.program["projection_view"].value = tuple(matrix)
+        self.strands.draw(links)
         if caps:
             payload = np.asarray(caps, dtype="f4").tobytes()
             if self.fungus_data.size < len(payload):

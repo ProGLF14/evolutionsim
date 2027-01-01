@@ -109,6 +109,7 @@ class Fungus:
     """A microscopic decomposer rooted on a settled cell membrane."""
 
     body: object
+    parent: "Fungus | None" = field(default=None, repr=False)
     food: list = field(default_factory=list)
     nutrients: float = 0.0
 
@@ -243,7 +244,7 @@ class Ecosystem:
                 # only when the body lies beyond every existing colony's reach.
                 fungus = min(self.fungi, key=lambda f: f.distance_to(body), default=None)
                 if fungus is None or fungus.distance_to(body) > FUNGUS_REACH_UM:
-                    fungus = Fungus(body)
+                    fungus = Fungus(body, parent=fungus)
                     self.fungi.append(fungus)
                 if not fungus.food:
                     self.feeding.append(fungus)

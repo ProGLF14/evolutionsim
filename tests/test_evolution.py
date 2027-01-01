@@ -130,6 +130,16 @@ class EvolutionTest(unittest.TestCase):
             limits.append(ecosystem.growth[TREE].length_m)
         self.assertAlmostEqual(limits[1] * 1.3, limits[0])
 
+    def test_fungal_strands_connect_each_new_node_to_its_nearest_neighbor(self):
+        ecosystem = Ecosystem(1.3, 42)
+        bodies = [Body(FEEDER, np.array([x, 0., 6.]), 6) for x in (0, 160, 65, 225)]
+        ecosystem.advance(1, [], bodies)
+        a, b, c, d = ecosystem.fungi
+        self.assertIsNone(a.parent)
+        self.assertIs(b.parent, a)
+        self.assertIs(c.parent, a)
+        self.assertIs(d.parent, b)
+
     def test_fungus_grows_only_when_feeding_on_settled_bodies(self):
         for dt in (0.1, 4.0):
             ecosystem = Ecosystem(1.3, 42)
@@ -155,6 +165,8 @@ class EvolutionTest(unittest.TestCase):
             falling.sink(5, 1.3)
             ecosystem.advance(8, [], bodies)
             self.assertEqual(len(ecosystem.fungi), 2)
+            self.assertIsNone(fungus.parent)
+            self.assertIs(ecosystem.fungi[1].parent, fungus)
             self.assertGreater(fungus.height_um, full_size)
             self.assertAlmostEqual(ecosystem.fungal_nutrients, 3)
             self.assertTrue(all(body.nutrients == 0 for body in bodies))

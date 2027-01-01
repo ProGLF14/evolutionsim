@@ -46,7 +46,7 @@ class Viewer(pyglet.window.Window):
         self.hunter_count = pyglet.text.Label("", font_size=11, color=(255, 130, 105, 255))
         self.events = pyglet.text.Label("", font_size=10, color=(225, 235, 245, 255))
         self.bands = pyglet.text.Label("", font_size=10, color=(255, 222, 104, 255))
-        self.fungi = pyglet.text.Label("", font_size=10, color=(219, 163, 255, 255))
+        self.fungi = pyglet.text.Label("", font_size=10, color=(255, 255, 255, 255))
         self.mutation = pyglet.text.Label("", font_size=10, color=(225, 235, 245, 255))
         self.colony_panel = pyglet.shapes.Rectangle(10, 0, 174, 79, color=(10, 22, 35, 200))
         self.title = pyglet.text.Label("Rocky world", font_size=15, weight="bold")
