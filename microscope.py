@@ -307,7 +307,7 @@ in float health;
 in float mutated;
 out float species;
 out float reserve;
-out float bonded;
+flat out float bonded;
 out float hp;
 flat out float mutant;
 out float depth;
@@ -329,7 +329,7 @@ CELL_FRAGMENT = """
 #version 330
 in float species;
 in float reserve;
-in float bonded;
+flat in float bonded;
 in float hp;
 flat in float mutant;
 in float depth;
@@ -372,7 +372,11 @@ void main() {
     }
     if (bonded > 0.0) {
         float ring = smoothstep(0.75, 0.90, r) * (1.0 - smoothstep(0.94, 1.0, r));
-        cell = mix(cell, vec3(1.0, 0.84, 0.28), 0.68 * ring);
+        vec3 rim = vec3(1.0, 0.84, 0.28);
+        if (bonded == 2.0) rim = vec3(0.38, 0.71, 1.0);
+        if (bonded == 3.0) rim = vec3(1.0, 0.96, 0.80);
+        if (bonded == 4.0) rim = vec3(1.0, 0.66, 0.08);
+        cell = mix(cell, rim, 0.88 * ring);
     }
     if (hp < 0.999 && r > 0.75 && atan(p.y, p.x) > 6.2831853 * hp - 3.14159265) {
         cell *= 0.25;
@@ -450,7 +454,7 @@ class MicroscopeRenderer:
             radius = cell.radius_um * 1e-6 / scope.width_m
             mutation = FEEDER_MARKERS.get(cell.feeder_mutation, bool(cell.hunter_mutation))
             data.append((*center, radius, cell.kind, min(1.0, cell.energy / 20),
-                         bool(cell.partners), cell.hp / cell.max_hp, mutation))
+                         cell.bond_role + bool(cell.partners), cell.hp / cell.max_hp, mutation))
         for body in scope.colony.bodies:
             radius = body.radius_um * body.nutrients ** (1 / 3) * 1e-6 / scope.width_m
             if not scope.free and (abs(origin[0] + body.position_um[0] * 1e-6) > scope.width_m * (0.5 + radius)

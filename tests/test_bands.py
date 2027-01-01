@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 import numpy as np
 
-from cells import Cell, Colony, FEEDER, HUNTER
+from cells import ARMOR, CORE, MIDDLE, OUTER, Cell, Colony, FEEDER, HUNTER
 
 
 def cell(x, kind=FEEDER, eligible=True):
@@ -67,6 +67,43 @@ class BandTest(unittest.TestCase):
         self.colony.step()
         self.colony.band_rng.random.assert_not_called()
         self.assertFalse(any(member.partners for member in self.colony.cells))
+
+    def test_group_roles_follow_3d_position_and_split(self):
+        for kind in (FEEDER, HUNTER):
+            members = [cell(0, kind) for _ in range(5)]
+            spacing = 1.8 * members[0].radius_um
+            for i, member in enumerate(members):
+                member.position_um[2] += (i - 2) * spacing
+            for a, b in zip(members, members[1:]):
+                self.colony.approaching[kind].add((a, b))
+                self.colony.move_cells(kind, members, 0.1)
+            left, middle, core, right, end = members
+            self.assertEqual([m.bond_role for m in members], [OUTER, MIDDLE, CORE, MIDDLE, OUTER])
+            self.assertGreater(left.attack, middle.attack)
+            self.assertGreater(middle.attack, core.attack)
+            self.assertGreater(core.max_hp, middle.max_hp)
+            self.assertLess(core.upkeep, middle.upkeep)
+            self.assertLess(middle.upkeep, left.upkeep)
+            for member in members:
+                member.velocity[:] = (5, -1, 2)
+            self.colony.move_cells(kind, members, 4)
+            self.assertEqual(core.bond_role, CORE)
+            core.unlink(right)
+            self.assertEqual([m.bond_role for m in members], [OUTER, CORE, OUTER, 0, 0])
+            self.assertEqual(right.attack, end.attack)
+            self.assertEqual(right.upkeep, right.traits.upkeep)
+            self.assertEqual(right.max_hp, end.max_hp)
+
+    def test_armor_stacks_with_position_bonuses(self):
+        a, b, c = cell(-11), cell(0), cell(11)
+        b.feeder_mutation = ARMOR
+        for member in (a, c):
+            self.colony.approaching[FEEDER].add((b, member))
+            self.colony.move_cells(FEEDER, [a, b, c], 0.1)
+        self.assertEqual(b.bond_role, CORE)
+        self.assertEqual(b.max_hp, 6 + 4 + 4 + 2)
+        self.assertEqual(b.attack, 1 + 1 + 1)
+        self.assertAlmostEqual(b.upkeep, b.traits.upkeep * 1.2 * 0.8)
 
     def test_inheritance(self):
         for eligible in (True, False):

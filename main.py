@@ -8,7 +8,7 @@ import pyglet
 from pyglet.math import Mat4, Vec3
 from pyglet.window import key, mouse
 
-from cells import ARMOR, DODGE, FEEDER
+from cells import ARMOR, CORE, DODGE, FEEDER, MIDDLE, OUTER
 from creatures import CreatureRenderer
 from evolution import Animal, Multicellular
 from flight import Flight, LOCAL_RANGE_KM
@@ -48,6 +48,7 @@ class Viewer(pyglet.window.Window):
         self.hunter_trait = pyglet.text.Label("", font_size=10, color=(255, 174, 141, 255))
         self.events = pyglet.text.Label("", font_size=10, color=(225, 235, 245, 255))
         self.bands = pyglet.text.Label("", font_size=10, color=(255, 222, 104, 255))
+        self.roles = pyglet.text.Label("", font_size=10, color=(225, 235, 245, 255))
         self.fungi = pyglet.text.Label("", font_size=10, color=(255, 255, 255, 255))
         self.mutation = pyglet.text.Label("", font_size=10, color=(225, 235, 245, 255))
         self.colony_panel = pyglet.shapes.Rectangle(10, 0, 174, 79, color=(10, 22, 35, 200))
@@ -253,16 +254,17 @@ class Viewer(pyglet.window.Window):
                 trait = {"radius_um": "Size", "speed_um_s": "Speed",
                          "upkeep": "Upkeep", "efficiency": "Energy gain"}[name]
                 self.mutation.text = f"{species} G{generation}   ·   {trait} {change:+.1f}%"
-                self.mutation.position = (20, self.height - 183, 0)
             linked = sum(bool(cell.partners) for cell in scope.colony.cells)
             groups = len(scope.colony.ecosystem.groups)
             self.bands.text = f"Linked  {linked}    ·    Groups  {groups}"
+            roles = [cell.bond_role for cell in scope.colony.cells]
+            if any(roles):
+                self.roles.text = (f"Outer  {roles.count(OUTER)}   ·   Middle  {roles.count(MIDDLE)}"
+                                   f"   ·   Core  {roles.count(CORE)}")
             self.events.text = (f"Births  {scope.colony.births}   ·   Eaten  {scope.colony.meals}"
                                 f"   ·   Bodies  {len(scope.colony.bodies)}")
-            self.bands.position = (20, self.height - 137, 0)
             ecosystem = scope.colony.ecosystem
             self.fungi.text = f"Fungi  {len(ecosystem.fungi)}    ·    Feeding  {len(ecosystem.feeding)}"
-            self.fungi.position = (20, self.height - 160, 0)
             hunter_trait = scope.colony.last_hunter_mutation
             dodgers = sum(cell.feeder_mutation == DODGE for cell in scope.colony.cells)
             armored = sum(cell.feeder_mutation == ARMOR for cell in scope.colony.cells)
@@ -270,39 +272,28 @@ class Viewer(pyglet.window.Window):
             if show_feeder:
                 self.feeder_trait.text = (f"Dodgers  {dodgers}   ·   Armored  {armored}"
                                           f"   ·   Dodges  {scope.colony.dodges}")
-                self.feeder_trait.position = (20, self.height - 206, 0)
             if hunter_trait:
                 self.hunter_trait.text = f"Hunter   ·   {hunter_trait}   ·   Twin births  {scope.colony.twin_births}"
-                self.hunter_trait.position = (20, self.height - (229 if show_feeder else 206), 0)
-            self.colony_panel.width = max(self.events.content_width, self.bands.content_width,
-                                          self.fungi.content_width,
-                                          self.feeder_trait.content_width if show_feeder else 0,
-                                          self.hunter_trait.content_width if hunter_trait else 0,
-                                          self.mutation.content_width if mutation else 0) + 20
-            self.colony_panel.height = 149 if mutation else 125
-            if show_feeder:
-                self.colony_panel.height += 23
-            if hunter_trait:
-                self.colony_panel.height += 23
-            self.colony_panel.y = self.height - 51 - self.colony_panel.height
-            self.colony_panel.draw()
             feeders, hunters = scope.colony.counts()
             self.feeder_count.text = f"Feeders  {feeders}"
             self.hunter_count.text = f"Hunters  {hunters}"
-            self.feeder_count.position = (20, self.height - 66, 0)
-            self.hunter_count.position = (20, self.height - 89, 0)
-            self.events.position = (20, self.height - 113, 0)
-            self.feeder_count.draw()
-            self.hunter_count.draw()
-            self.events.draw()
-            self.bands.draw()
-            self.fungi.draw()
+            rows = [self.feeder_count, self.hunter_count, self.events, self.bands]
+            if any(roles):
+                rows.append(self.roles)
+            rows.append(self.fungi)
             if mutation:
-                self.mutation.draw()
+                rows.append(self.mutation)
             if show_feeder:
-                self.feeder_trait.draw()
+                rows.append(self.feeder_trait)
             if hunter_trait:
-                self.hunter_trait.draw()
+                rows.append(self.hunter_trait)
+            self.colony_panel.width = max(label.content_width for label in rows) + 20
+            self.colony_panel.height = 23 * len(rows) + 10
+            self.colony_panel.y = self.height - 51 - self.colony_panel.height
+            self.colony_panel.draw()
+            for i, label in enumerate(rows):
+                label.position = (20, self.height - 66 - 23 * i, 0)
+                label.draw()
         water = scope.water_m()
         rain = self.world.water_cycle.at(scope.direction)[0]
         if fluid and fluid.temperature_c > AMBIENT_C + 0.01:

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from evolution import Ecosystem, FEEDER, HUNTER, Fungus, connected_cells
+from evolution import Ecosystem, FEEDER, HUNTER, Fungus, connected_cells, connected_group
 
 STEP = 0.1
 UPKEEP = 0.24
@@ -19,6 +19,7 @@ JOIN_CHANCE = 0.10
 JOIN_RANGE_UM = 45.0
 # Soft membranes flatten slightly where they touch.
 CONTACT_FRACTION = 0.90
+CORE, MIDDLE, OUTER = 1, 2, 3
 BASE_HP = {FEEDER: 6, HUNTER: 12}
 BASE_ATTACK = {FEEDER: 1, HUNTER: 6}
 TWINS = "Twins"
@@ -75,6 +76,7 @@ class Cell:
     bond_age: float = 0.0
     hunter_mutation: str | None = None
     feeder_mutation: str | None = None
+    bond_role: int = 0
 
     def __post_init__(self):
         if self.traits is None:
@@ -95,32 +97,60 @@ class Cell:
     @property
     def upkeep(self):
         # Maintaining a larger sensory field or quicker digestion consumes energy.
+        upkeep = self.traits.upkeep
         if self.hunter_mutation in (LONG_SIGHT, FAST_DIGESTION):
-            return self.traits.upkeep * 1.5
+            upkeep *= 1.5
         if self.feeder_mutation == ARMOR:
-            return self.traits.upkeep * 1.2
-        return self.traits.upkeep
+            upkeep *= 1.2
+        if self.bond_role:
+            upkeep *= 1 - 0.1 * (OUTER - self.bond_role)
+        return upkeep
 
     @property
     def attack(self):
-        return BASE_ATTACK[self.kind] + len(self.partners) + (self.feeder_mutation == ARMOR)
+        bonus = self.bond_role or len(self.partners)
+        return BASE_ATTACK[self.kind] + bonus + (self.feeder_mutation == ARMOR)
 
     @property
     def max_hp(self):
-        return BASE_HP[self.kind] + 2 * len(self.partners) + 4 * (self.feeder_mutation == ARMOR)
+        shelter = OUTER - self.bond_role if self.bond_role else 0
+        return BASE_HP[self.kind] + 2 * len(self.partners) + 4 * (self.feeder_mutation == ARMOR) + shelter
 
     @property
     def hp(self):
         return max(0, self.max_hp - self.damage)
 
-    def unlink(self, other):
-        for cell, partner in ((self, other), (other, self)):
+    def update_bond_roles(self):
+        """Assign roles from the group's actual 3D shape after a bond changes."""
+        members = connected_group(self)
+        if len(members) < 3:
+            for cell in members:
+                cell.bond_role = 0
+            return
+        positions = np.array([cell.position_um for cell in members])
+        distances = np.linalg.norm(positions - positions.mean(axis=0), axis=1)
+        radius = distances.max()
+        for cell, distance in zip(members, distances):
             alive = cell.hp > 0
+            if distance < radius / 3:
+                cell.bond_role = CORE
+            elif distance < 2 * radius / 3:
+                cell.bond_role = MIDDLE
+            else:
+                cell.bond_role = OUTER
+            if alive:
+                cell.damage = min(cell.damage, cell.max_hp - 1)
+
+    def unlink(self, other):
+        living = [cell for cell in (self, other) if cell.hp > 0]
+        for cell, partner in ((self, other), (other, self)):
             cell.partners.remove(partner)
             if not cell.partners:
                 cell.bond_age = 0
-            if alive:
-                cell.damage = min(cell.damage, cell.max_hp - 1)
+        self.update_bond_roles()
+        other.update_bond_roles()
+        for cell in living:
+            cell.damage = min(cell.damage, cell.max_hp - 1)
 
 
 @dataclass
@@ -208,6 +238,7 @@ class Colony:
         # A group can approach only one partner at a time. Keep the closest
         # successful encounter so competing directions cannot pull it apart.
         moving = set()
+        joined = []
         pairs = sorted(self.approaching[kind],
                        key=lambda pair: np.linalg.norm(pair[0].position_um - pair[1].position_um))
         for a, b in pairs:
@@ -236,6 +267,7 @@ class Colony:
             if distance - 2 * travel <= contact + 1e-9:
                 a.partners.append(b)
                 b.partners.append(a)
+                joined.append(a)
                 self.approaching[kind].remove((a, b))
 
         for group in groups:
@@ -250,6 +282,10 @@ class Colony:
                 cell.position_um += delta
                 cell.energy -= dt * cell.upkeep + MOVE_COST * distance
                 cell.age += dt
+        # Positions are now at contact. Rigid motion preserves the roles until
+        # the next bond change, so the calculation is unnecessary on other ticks.
+        for cell in joined:
+            cell.update_bond_roles()
 
     def step(self, dt=STEP):
         for body in self.bodies:
@@ -296,7 +332,7 @@ class Colony:
                 contact = np.linalg.norm(prey.position_um - hunter.position_um)
                 if contact <= prey.radius_um + hunter.radius_um and hunter.attack_cooldown == 0:
                     hunter.attack_cooldown = 0.5
-                    if self.dodge(prey, hunter, feeders):
+                    if self.dodge(prey, hunter):
                         continue
                     prey.damage += hunter.attack
                     if prey.hp == 0:
@@ -325,7 +361,7 @@ class Colony:
                 self.births += len(offspring)
         self.ecosystem.advance(dt, self.cells, self.bodies)
 
-    def dodge(self, prey, hunter, feeders):
+    def dodge(self, prey, hunter):
         if prey.feeder_mutation != DODGE:
             return False
         travel = prey.radius_um + hunter.radius_um
@@ -338,9 +374,7 @@ class Colony:
         away = prey.position_um[:2] - hunter.position_um[:2]
         distance = np.linalg.norm(away)
         direction = away / distance if distance else np.array([1., 0.])
-        members = [prey]
-        if prey.partners:
-            members = next(group for group in connected_cells(feeders) if prey in group)
+        members = connected_group(prey)
         for member in members:
             member.position_um[:2] += travel * direction
             member.energy -= MOVE_COST * travel

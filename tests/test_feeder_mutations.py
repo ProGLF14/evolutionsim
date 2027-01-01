@@ -52,11 +52,11 @@ class FeederMutationTest(unittest.TestCase):
         prey.partners.append(partner)
         partner.partners.append(prey)
         self.colony.feeder_rng.random.return_value = 0
-        self.assertTrue(self.colony.dodge(prey, hunter, [prey, partner]))
+        self.assertTrue(self.colony.dodge(prey, hunter))
         np.testing.assert_allclose(prey.position_um - partner.position_um, [11, 0, 0])
         self.assertAlmostEqual(prey.energy, 10 - DODGE_COST - MOVE_COST * 16)
         prey.energy = 0.1
-        self.assertFalse(self.colony.dodge(prey, hunter, [prey, partner]))
+        self.assertFalse(self.colony.dodge(prey, hunter))
 
     def test_failed_dodge_allows_the_hunter_to_eat(self):
         self.colony.feeder_rng.random.return_value = 0.30

@@ -20,20 +20,26 @@ FUNGUS_REACH_UM = 50
 GROWTH = {FUNGI: (300, 0.21), BUSH: (1500, 1.6), TREE: (4500, 7.8)}
 
 
+def connected_group(cell, allowed=None):
+    """Follow direct and indirect bonds, optionally restricting the walk to mature cells."""
+    members = [cell]
+    seen = {cell}
+    for member in members:
+        for partner in member.partners:
+            if partner not in seen and (allowed is None or partner in allowed):
+                seen.add(partner)
+                members.append(partner)
+    return members
+
+
 def connected_cells(cells):
     """Walk each connected component once, including isolated cells."""
     remaining = set(cells)
     for cell in cells:
-        if cell not in remaining:
-            continue
-        members = [cell]
-        remaining.remove(cell)
-        for member in members:
-            for partner in member.partners:
-                if partner in remaining:
-                    remaining.remove(partner)
-                    members.append(partner)
-        yield members
+        if cell in remaining:
+            members = connected_group(cell, remaining)
+            remaining.difference_update(members)
+            yield members
 
 
 @dataclass
